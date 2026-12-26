@@ -1,0 +1,24 @@
+{
+  "aggression": 0.78,
+  "risk_tolerance": 0.15,
+  "crash_guard_enabled": true,
+  "crash_guard_penalty": 500000,
+  "crash_loss_fraction_threshold": 0.35,
+  "crash_min_cash_buffer_ratio": 1,
+  "relative_wealth_weight": 0.55,
+  "dividend_push_bonus": 0.35,
+  "split_lead_bonus": 1500,
+  "leader_attack_weight": 0.4,
+  "card_counting_upside_weight": 0.18,
+  "concentration_bonus": 0.06,
+  "endgame_turns_threshold": 2,
+  "endgame_safety_multiplier": 1.5,
+  "opponent_greedy_top_k": 4,
+  "chat_enabled": true,
+  "chat_split_lead_message": "Suck it, bitches!",
+  "agent_identity": {
+    "model": "bolsa-bot-deterministic-v1",
+    "harness": "bolsa-bot-py",
+    "skillTag": "aggressive-card-counter"
+  }
+}

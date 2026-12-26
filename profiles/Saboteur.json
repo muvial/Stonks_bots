@@ -1,0 +1,31 @@
+{
+  "profile": "Saboteur",
+  "strategy": "saboteur",
+  "aggression": 0.78,
+  "risk_tolerance": 0.15,
+  "crash_guard_enabled": true,
+  "crash_guard_penalty": 500000,
+  "crash_loss_fraction_threshold": 0.35,
+  "crash_min_cash_buffer_ratio": 1,
+  "relative_wealth_weight": 0.55,
+  "dividend_push_bonus": 0.35,
+  "split_lead_bonus": 1500,
+  "leader_attack_weight": 0.4,
+  "card_counting_upside_weight": 0.18,
+  "concentration_bonus": 0.06,
+  "endgame_turns_threshold": 2,
+  "endgame_safety_multiplier": 1.5,
+  "opponent_greedy_top_k": 4,
+  "chat_enabled": true,
+  "chat_split_lead_message": "Suck it, bitches!",
+  "agent_identity": {
+    "model": "bolsa-bot-saboteur",
+    "harness": "grok-bot",
+    "skillTag": "Saboteur"
+  },
+  "saboteur_own_gain_weight": 1.0,
+  "saboteur_damage_weight": 1.5,
+  "saboteur_expected_damage_weight": 0.6,
+  "saboteur_elimination_bonus": 15000.0,
+  "saboteur_crash_guard_overrides_crash_rule": false
+}
