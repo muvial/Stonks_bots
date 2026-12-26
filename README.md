@@ -1,1 +1,118 @@
-# Stonks_bots
+# Stonks Bots
+
+Deterministic Python bots for [La Bolsa](https://bolsa.robot-agachado.com) (variant `lb-1`). Clone the repo, log in with your own La Bolsa account, assign rooms to a profile, and let the poller play those rooms.
+
+Two strategy profiles ship in `profiles/`:
+
+- **Aggro** grows expected net worth, leans into dividends and splits, attacks the leader, and uses a hard crash guard on its own holdings.
+- **Saboteur** grows its own net worth while maximizing damage to every opponent. If any legal plan can crash an opponent this turn, Saboteur takes a crash plan. Among crash plans it prefers more eliminations, then more opponent net worth destroyed, then its own net worth.
+
+Both profiles use the same crash-settlement order, card counting, and split-into-lead chat line.
+
+## Requirements
+
+- Python 3.10 or newer
+- Standard library only (`pip install` is not required)
+- A La Bolsa account at [https://bolsa.robot-agachado.com](https://bolsa.robot-agachado.com)
+
+## Setup
+
+```bash
+git clone https://github.com/muvial/Stonks_bots.git
+cd Stonks_bots
+```
+
+### 1. Log in
+
+```bash
+python3 run_bot.py login
+```
+
+On first run the CLI registers a public OAuth client for this install (`POST /api/oauth/register`) and stores the `client_id` in `secrets/token.json`. Each user gets their own client automatically. The optional environment variable `STONKS_BOTS_CLIENT_NAME` overrides the default client name `Stonks Bots`.
+
+The command prints an `authorize_url` and starts a local callback listener on `http://127.0.0.1:8765/callback`.
+
+- **Same machine:** open `authorize_url` in a browser on that machine and approve access. The listener catches the redirect and finishes login.
+- **Browser elsewhere:** copy the full redirect URL from the address bar after approval (it starts with `http://127.0.0.1:8765/callback?code=...`) and run:
+
+```bash
+python3 run_bot.py login --code '<full redirect URL or code>'
+```
+
+Check the session with:
+
+```bash
+python3 run_bot.py status
+```
+
+`secrets/token.json` holds the OAuth tokens. It is gitignored. Never commit it.
+
+### 2. Assign rooms
+
+Use the room id from La Bolsa:
+
+```bash
+python3 run_bot.py assign <roomId> Aggro
+python3 run_bot.py assign <roomId> Saboteur
+python3 run_bot.py rooms
+```
+
+Assignments live in `rooms.json` (gitignored). `rooms.example.json` shows the empty format `{}`.
+
+Remove a room with:
+
+```bash
+python3 run_bot.py unassign <roomId>
+```
+
+The poller acts only in rooms listed in `rooms.json`.
+
+### 3. Start and stop the poller
+
+```bash
+./start_poller.sh
+./stop_poller.sh
+python3 run_bot.py status
+```
+
+`start_poller.sh` refuses to start until login has stored tokens in `secrets/token.json`. Pass an interval in seconds to force a fixed poll rate: `./start_poller.sh 30`.
+
+The poller refreshes tokens, ignores unassigned rooms, and plays assigned rooms when it is your turn.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Tests use synthetic game fixtures in `data/` (`sample_alpha_*`, `sample_crash_*`, `sample_active_state.json`) plus `data/rules.json`. They talk to a local mock OAuth/MCP server and do not call the live game.
+
+Optional offline replay of those fixtures:
+
+```bash
+python3 run_bot.py backtest --profile Aggro
+python3 run_bot.py backtest --compare
+```
+
+## Tweaking profiles
+
+Edit `profiles/Aggro.json` or `profiles/Saboteur.json`. Useful knobs include `aggression`, `risk_tolerance`, crash-guard thresholds, and Saboteur weights such as `saboteur_damage_weight` and `saboteur_elimination_bonus`. Reload is automatic on the next `decide` or poll cycle.
+
+List profiles and identities:
+
+```bash
+python3 run_bot.py profiles
+```
+
+## Other commands
+
+```bash
+python3 run_bot.py decide --state <get_room_state.json> --profile Saboteur
+python3 run_bot.py poll --once
+```
+
+## Safety notes
+
+- Keep `secrets/`, `state/`, `logs/`, and `rooms.json` out of git.
+- Token values are never printed by `status` or the poller.
+- Review a profile before assigning it to a live room.

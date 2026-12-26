@@ -1,0 +1,224 @@
+{
+  "snapshot": {
+    "roomId": "sample-room-crash",
+    "revision": 8,
+    "status": "active",
+    "updatedAt": 1700000100000,
+    "options": {
+      "splits": true,
+      "purchaseLimit": true
+    },
+    "members": [
+      {
+        "playerId": "player-bot",
+        "displayName": "Bot"
+      },
+      {
+        "playerId": "player-rival",
+        "displayName": "Rival"
+      }
+    ],
+    "recentEvents": [
+      {
+        "seq": 12,
+        "kind": "turn_started",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "activePlayerId": "player-rival"
+        },
+        "atMs": 1700000012000
+      },
+      {
+        "seq": 13,
+        "kind": "card_played",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "cardId": "slot-a:B:1",
+          "targetCompanyId": "slot-d"
+        },
+        "atMs": 1700000013000
+      },
+      {
+        "seq": 14,
+        "kind": "dividend_paid",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "companyId": "slot-a",
+          "dividendPerShare": 1100,
+          "payouts": []
+        },
+        "atMs": 1700000014000
+      },
+      {
+        "seq": 15,
+        "kind": "turn_started",
+        "actorPlayerId": "player-bot",
+        "payload": {
+          "activePlayerId": "player-bot"
+        },
+        "atMs": 1700000015000
+      },
+      {
+        "seq": 16,
+        "kind": "card_played",
+        "actorPlayerId": "player-bot",
+        "payload": {
+          "cardId": "slot-a:D:1",
+          "targetCompanyId": "slot-b"
+        },
+        "atMs": 1700000016000
+      },
+      {
+        "seq": 17,
+        "kind": "turn_started",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "activePlayerId": "player-rival"
+        },
+        "atMs": 1700000017000
+      },
+      {
+        "seq": 18,
+        "kind": "card_played",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "cardId": "slot-b:B:1",
+          "targetCompanyId": "slot-a"
+        },
+        "atMs": 1700000018000
+      },
+      {
+        "seq": 19,
+        "kind": "dividend_paid",
+        "actorPlayerId": "player-rival",
+        "payload": {
+          "companyId": "slot-b",
+          "dividendPerShare": 1700,
+          "payouts": []
+        },
+        "atMs": 1700000019000
+      }
+    ],
+    "game": {
+      "viewerId": "player-bot",
+      "turnOrder": [
+        "player-bot",
+        "player-rival"
+      ],
+      "activePlayerId": "player-bot",
+      "phase": "pre-trade",
+      "prices": {
+        "slot-a": 900,
+        "slot-b": 1300,
+        "slot-c": 100,
+        "slot-d": 1200
+      },
+      "players": [
+        {
+          "id": "player-bot",
+          "cash": "0",
+          "holdings": {
+            "slot-a": "0",
+            "slot-b": "0",
+            "slot-c": "10",
+            "slot-d": "0"
+          },
+          "handSize": 6,
+          "eliminated": false
+        },
+        {
+          "id": "player-rival",
+          "cash": "10000",
+          "holdings": {
+            "slot-a": "0",
+            "slot-b": "0",
+            "slot-c": "0",
+            "slot-d": "0"
+          },
+          "handSize": 6,
+          "eliminated": false
+        }
+      ],
+      "hand": [
+        {
+          "id": "slot-b:D:1",
+          "companyId": "slot-b",
+          "kind": "D"
+        },
+        {
+          "id": "slot-d:D:1",
+          "companyId": "slot-d",
+          "kind": "D"
+        },
+        {
+          "id": "slot-c:E:1",
+          "companyId": "slot-c",
+          "kind": "E"
+        },
+        {
+          "id": "slot-a:E:1",
+          "companyId": "slot-a",
+          "kind": "E"
+        },
+        {
+          "id": "slot-b:E:1",
+          "companyId": "slot-b",
+          "kind": "E"
+        },
+        {
+          "id": "slot-d:E:1",
+          "companyId": "slot-d",
+          "kind": "E"
+        }
+      ],
+      "options": {
+        "splits": true,
+        "purchaseLimit": true
+      },
+      "affectedCompanies": [],
+      "purchasedThisTurn": 0,
+      "permissions": {},
+      "requiredActors": []
+    },
+    "turnClock": {
+      "status": "paused_off_hours"
+    }
+  },
+  "players": [
+    {
+      "playerId": "player-bot",
+      "displayName": "Bot",
+      "netWorth": 1000,
+      "isViewer": true
+    },
+    {
+      "playerId": "player-rival",
+      "displayName": "Rival",
+      "netWorth": 10000,
+      "isViewer": false
+    }
+  ],
+  "companies": [
+    {
+      "companyId": "slot-a",
+      "name": "NVIDIA",
+      "symbol": "NVDA"
+    },
+    {
+      "companyId": "slot-b",
+      "name": "Anthropic",
+      "symbol": "ANT"
+    },
+    {
+      "companyId": "slot-c",
+      "name": "Cognition",
+      "symbol": "COGN"
+    },
+    {
+      "companyId": "slot-d",
+      "name": "SpaceXSI",
+      "symbol": "SPXI"
+    }
+  ],
+  "isYourTurn": true
+}

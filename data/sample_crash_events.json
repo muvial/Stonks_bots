@@ -1,0 +1,185 @@
+[
+  {
+    "seq": 1,
+    "kind": "turn_started",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "activePlayerId": "player-bot"
+    },
+    "atMs": 1700000001000
+  },
+  {
+    "seq": 2,
+    "kind": "trade",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "side": "buy",
+      "companyId": "slot-c",
+      "quantity": 10,
+      "totalCash": 10000
+    },
+    "atMs": 1700000002000
+  },
+  {
+    "seq": 3,
+    "kind": "card_played",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "cardId": "slot-a:A:1"
+    },
+    "atMs": 1700000003000
+  },
+  {
+    "seq": 4,
+    "kind": "turn_started",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "activePlayerId": "player-rival"
+    },
+    "atMs": 1700000004000
+  },
+  {
+    "seq": 5,
+    "kind": "card_played",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "cardId": "slot-b:D:1",
+      "targetCompanyId": "slot-c"
+    },
+    "atMs": 1700000005000
+  },
+  {
+    "seq": 6,
+    "kind": "turn_started",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "activePlayerId": "player-bot"
+    },
+    "atMs": 1700000006000
+  },
+  {
+    "seq": 7,
+    "kind": "card_played",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "cardId": "slot-d:A:1"
+    },
+    "atMs": 1700000007000
+  },
+  {
+    "seq": 8,
+    "kind": "turn_started",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "activePlayerId": "player-rival"
+    },
+    "atMs": 1700000008000
+  },
+  {
+    "seq": 9,
+    "kind": "card_played",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "cardId": "slot-d:D:1",
+      "targetCompanyId": "slot-c"
+    },
+    "atMs": 1700000009000
+  },
+  {
+    "seq": 10,
+    "kind": "turn_started",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "activePlayerId": "player-bot"
+    },
+    "atMs": 1700000010000
+  },
+  {
+    "seq": 11,
+    "kind": "card_played",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "cardId": "slot-b:A:1"
+    },
+    "atMs": 1700000011000
+  },
+  {
+    "seq": 12,
+    "kind": "turn_started",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "activePlayerId": "player-rival"
+    },
+    "atMs": 1700000012000
+  },
+  {
+    "seq": 13,
+    "kind": "card_played",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "cardId": "slot-a:B:1",
+      "targetCompanyId": "slot-d"
+    },
+    "atMs": 1700000013000
+  },
+  {
+    "seq": 14,
+    "kind": "dividend_paid",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "companyId": "slot-a",
+      "dividendPerShare": 1100,
+      "payouts": []
+    },
+    "atMs": 1700000014000
+  },
+  {
+    "seq": 15,
+    "kind": "turn_started",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "activePlayerId": "player-bot"
+    },
+    "atMs": 1700000015000
+  },
+  {
+    "seq": 16,
+    "kind": "card_played",
+    "actorPlayerId": "player-bot",
+    "payload": {
+      "cardId": "slot-a:D:1",
+      "targetCompanyId": "slot-b"
+    },
+    "atMs": 1700000016000
+  },
+  {
+    "seq": 17,
+    "kind": "turn_started",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "activePlayerId": "player-rival"
+    },
+    "atMs": 1700000017000
+  },
+  {
+    "seq": 18,
+    "kind": "card_played",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "cardId": "slot-b:B:1",
+      "targetCompanyId": "slot-a"
+    },
+    "atMs": 1700000018000
+  },
+  {
+    "seq": 19,
+    "kind": "dividend_paid",
+    "actorPlayerId": "player-rival",
+    "payload": {
+      "companyId": "slot-b",
+      "dividendPerShare": 1700,
+      "payouts": []
+    },
+    "atMs": 1700000019000
+  }
+]

@@ -1,0 +1,8 @@
+secrets/
+state/
+logs/
+rooms.json
+*.pid
+__pycache__/
+*.pyc
+.env

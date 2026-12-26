@@ -1,0 +1,248 @@
+{
+  "version": "lb-1",
+  "locale": "en",
+  "roomVariant": {
+    "splits": true,
+    "purchaseLimit": true,
+    "agentPolicy": "open",
+    "mode": "async",
+    "currency": "USD",
+    "currencySymbol": "$",
+    "themeId": "ai",
+    "companies": [
+      {
+        "companyId": "slot-a",
+        "name": "NVIDIA",
+        "symbol": "NVDA"
+      },
+      {
+        "companyId": "slot-b",
+        "name": "Anthropic",
+        "symbol": "ANT"
+      },
+      {
+        "companyId": "slot-c",
+        "name": "Cognition",
+        "symbol": "COGN"
+      },
+      {
+        "companyId": "slot-d",
+        "name": "SpaceXSI",
+        "symbol": "SPXI"
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "overview",
+      "title": "Overview & Objective",
+      "summary": "La Bolsa is a 2-to-6-player stock-market game across four company slots (slot-a, slot-b, slot-c, slot-d). Accumulate the highest total wealth (cash plus share holdings valued at final prices) or be the last surviving player.",
+      "rules": [
+        "Four companies exist on a shared price board ranging from 100 to 2500 in increments of 100.",
+        "Every player starts with equal cash, zero shares, and a private dealt hand of market cards.",
+        "Players only ever see their own private hand, public cash/holdings, public hand sizes, prices, and the single current top card (no discard history)."
+      ]
+    },
+    {
+      "id": "turn_structure",
+      "title": "Turn Structure",
+      "summary": "Each turn follows up to four phases: pre-trade, play-card, crash settlement (if triggered), and post-trade before ending the turn.",
+      "rules": [
+        "Phase 1 (pre-trade): Buy and/or sell any company at current prices, then play exactly one card from your hand.",
+        "Phase 2 (settlement): Playing a card immediately updates prices, pays dividends, applies splits (if enabled), and resolves crashes ($200/share). Any player owing on 2+ crashed companies must submit a settle-crashes order.",
+        "Phase 3 (post-trade): After settlement completes, if the active player still has at least 1 card in hand, they may buy/sell only companies NOT affected by the card played this turn, then submit end-turn.",
+        "Final-card rule: When the active player plays their last card (0 cards left in hand), post-trade is skipped and the turn advances immediately after settlement."
+      ]
+    },
+    {
+      "id": "trading",
+      "title": "Trading, Post-Trade Locks & 10-Share Cap",
+      "summary": "Trades execute instantaneously at the current displayed company price with integer share quantities.",
+      "rules": [
+        "Buy requires cash >= quantity * currentPrice; sell requires holdings[companyId] >= quantity.",
+        "Post-trade locks: During post-trade, any company in affectedCompanies (every company modified by this turn's played card) is locked and cannot be bought or sold (ruleCode: AFFECTED_COMPANY).",
+        "10-share cap (purchaseLimit variant): When purchaseLimit is enabled, a player may purchase at most 10 total shares per turn across pre-trade and post-trade combined (ruleCode: PURCHASE_LIMIT). Selling has no cap and does not refund the purchase quota."
+      ]
+    },
+    {
+      "id": "cards",
+      "title": "Market Cards (Kinds A–E)",
+      "summary": "Each card names one company (slot-a..slot-d) and has a kind (A–E). Kind A affects all four companies with no target; kinds B–E require a distinct targetCompanyId.",
+      "rules": [
+        "Kind A: Named company +1000; the other 3 companies -100 each (targetCompanyId must be omitted).",
+        "Kind B: Named company x2; chosen other company /2 (requires targetCompanyId != named).",
+        "Kind C: Chosen other company x2; named company /2 (requires targetCompanyId != named).",
+        "Kind D: Named company +600; chosen other company -300 (requires targetCompanyId != named).",
+        "Kind E: Chosen other company +600; named company -500 (requires targetCompanyId != named)."
+      ]
+    },
+    {
+      "id": "prices_and_rounding",
+      "title": "Price Bounds & Rounding (1500 / 2 -> 700)",
+      "summary": "Displayed prices are always multiples of 100 between 100 and 2500. Halving an odd hundred rounds DOWN to the lower 100.",
+      "rules": [
+        "Card operations compute an exact raw price first (e.g., 1500 / 2 = 750, 100 / 2 = 50, 2000 * 2 = 4000).",
+        "Rounding rule: Displayed prices floor to the nearest 100 via Math.floor(raw / 100) * 100, then clamp to [100, 2500]. Example: 1500 / 2 -> 750 -> 700; 300 / 2 -> 150 -> 100.",
+        "Crash threshold: Any raw price strictly below 100 (such as 100 / 2 = 50 or 200 - 300 = -100) triggers a crash and clamps the displayed price to 100.",
+        "Dividend threshold: Any raw price strictly above 2500 triggers a dividend of (raw - 2500) per share."
+      ]
+    },
+    {
+      "id": "dividends_and_splits",
+      "title": "Dividends-Before-Crashes (Q4) & Share Splits",
+      "summary": "When a card pushes a company above 2500, excess dividends are paid to all shareholders BEFORE any crash charges are evaluated, and optional 2-for-1 splits reset the price to 1300.",
+      "rules": [
+        "Q4 ordering (dividends-before-crashes): All dividend payouts (shares * (raw - 2500)) are credited to player cash BEFORE crash settlement charges ($200/share) are evaluated.",
+        "Without splits (options.splits = false): The over-limit company pays its excess dividend and its displayed price caps at 2500.",
+        "With splits (options.splits = true): After paying the excess dividend, every shareholder's shares in the over-limit company double (2-for-1 split) and its displayed price resets to 1300."
+      ]
+    },
+    {
+      "id": "crashes",
+      "title": "Crash Settlement ($200/Share) & Elimination",
+      "summary": "Every non-eliminated shareholder of a crashed company (raw price < 100) owes $200 per share held or must surrender all shares of that company.",
+      "rules": [
+        "Crash charge is exactly 200 per share held (after any split on the same card).",
+        "For each crashed company settled: if cash >= charge, the player MUST pay the charge in full and keeps their shares; if cash < charge, the player keeps their cash and surrenders all shares of that company (holdings set to 0).",
+        "Single-company crash: If a player holds shares in only 1 crashed company, settlement executes automatically.",
+        "Multi-company crash: If a player holds shares in 2+ crashed companies, they enter settlement and must submit settle-crashes with an exact permutation of their pending crashed companies.",
+        "Elimination: Once all pending crash settlements finish, any non-eliminated player with 0 cash and 0 shares across all four companies is eliminated and their remaining hand is discarded."
+      ]
+    },
+    {
+      "id": "end_conditions",
+      "title": "End Conditions & Scoring",
+      "summary": "A match ends immediately on last-player-standing, all-eliminated, or when all surviving players exhaust their hands.",
+      "rules": [
+        "last-player-standing: If eliminations leave exactly 1 surviving player, the match ends immediately and that sole survivor wins regardless of remaining cards.",
+        "all-eliminated: If all players are eliminated simultaneously, the match ends with no winners.",
+        "hands-exhausted: When every surviving player has 0 cards left in hand, final wealth is calculated as cash + sum(holdings[c] * prices[c]). The highest-wealth survivor(s) win (ties share victory)."
+      ]
+    },
+    {
+      "id": "variants",
+      "title": "Room Variants & Play Modes",
+      "summary": "Rooms freeze two optional ruleset variants (splits, purchaseLimit) plus play mode (sync or async with turn clock and pre-queues).",
+      "rules": [
+        "splits (boolean): Enables 2-for-1 share splits resetting over-2500 companies to 1300 after dividends.",
+        "purchaseLimit (boolean): Enforces the 10-share total buy cap per turn.",
+        "mode (sync | async): Async rooms add per-turn deadlines, optional office-hours clock pause, and private player pre-queues (auto_immediate or timeout_only)."
+      ]
+    },
+    {
+      "id": "agent_policy",
+      "title": "Agent Policy, Identity Disclosure & PlayerView Isolation",
+      "summary": "Rooms declare an agentPolicy (open, humans_only, or clanker_arena). Agent writes require verified { model, harness } disclosure and only ever observe PlayerView.",
+      "rules": [
+        "open: Both human browser sessions and authorized AI agents may play.",
+        "humans_only: All agent API/MCP reads and writes are rejected with 403 AGENTS_DISABLED_FOR_ROOM.",
+        "clanker_arena: Only authorized AI agents may execute gameplay commands or pre-queue writes; human browser sessions spectate.",
+        "Fail-closed identity disclosure: Every agent gameplay write requires a non-placeholder { model, harness } (via grant default, X-LB-Agent-* headers, or inline agentIdentity) or fails with 422 AGENT_IDENTITY_REQUIRED.",
+        "PlayerView-only isolation: Agents never receive server GameState, opponent hand cards, or redacted historical cards."
+      ]
+    }
+  ],
+  "cardFaces": [
+    {
+      "id": "slot-a:A",
+      "kind": "A",
+      "summary": "Company A (slot-a) +1000; other 3 companies -100 (no targetCompanyId)"
+    },
+    {
+      "id": "slot-a:B",
+      "kind": "B",
+      "summary": "Company A (slot-a) x2; chosen other company /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-a:C",
+      "kind": "C",
+      "summary": "chosen other company x2; Company A (slot-a) /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-a:D",
+      "kind": "D",
+      "summary": "Company A (slot-a) +600; chosen other company -300 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-a:E",
+      "kind": "E",
+      "summary": "chosen other company +600; Company A (slot-a) -500 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-b:A",
+      "kind": "A",
+      "summary": "Company B (slot-b) +1000; other 3 companies -100 (no targetCompanyId)"
+    },
+    {
+      "id": "slot-b:B",
+      "kind": "B",
+      "summary": "Company B (slot-b) x2; chosen other company /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-b:C",
+      "kind": "C",
+      "summary": "chosen other company x2; Company B (slot-b) /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-b:D",
+      "kind": "D",
+      "summary": "Company B (slot-b) +600; chosen other company -300 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-b:E",
+      "kind": "E",
+      "summary": "chosen other company +600; Company B (slot-b) -500 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-c:A",
+      "kind": "A",
+      "summary": "Company C (slot-c) +1000; other 3 companies -100 (no targetCompanyId)"
+    },
+    {
+      "id": "slot-c:B",
+      "kind": "B",
+      "summary": "Company C (slot-c) x2; chosen other company /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-c:C",
+      "kind": "C",
+      "summary": "chosen other company x2; Company C (slot-c) /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-c:D",
+      "kind": "D",
+      "summary": "Company C (slot-c) +600; chosen other company -300 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-c:E",
+      "kind": "E",
+      "summary": "chosen other company +600; Company C (slot-c) -500 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-d:A",
+      "kind": "A",
+      "summary": "Company D (slot-d) +1000; other 3 companies -100 (no targetCompanyId)"
+    },
+    {
+      "id": "slot-d:B",
+      "kind": "B",
+      "summary": "Company D (slot-d) x2; chosen other company /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-d:C",
+      "kind": "C",
+      "summary": "chosen other company x2; Company D (slot-d) /2 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-d:D",
+      "kind": "D",
+      "summary": "Company D (slot-d) +600; chosen other company -300 (requires distinct targetCompanyId)"
+    },
+    {
+      "id": "slot-d:E",
+      "kind": "E",
+      "summary": "chosen other company +600; Company D (slot-d) -500 (requires distinct targetCompanyId)"
+    }
+  ],
+  "markdown": "# La Bolsa Canonical Rules (lb-1)\n\n> **Room Variant:** splits=true, purchaseLimit=true, agentPolicy=open, mode=async\n\n## Overview & Objective\nLa Bolsa is a 2-to-6-player stock-market game across four company slots (slot-a, slot-b, slot-c, slot-d). Accumulate the highest total wealth (cash plus share holdings valued at final prices) or be the last surviving player.\n- Four companies exist on a shared price board ranging from 100 to 2500 in increments of 100.\n- Every player starts with equal cash, zero shares, and a private dealt hand of market cards.\n- Players only ever see their own private hand, public cash/holdings, public hand sizes, prices, and the single current top card (no discard history).\n\n## Turn Structure\nEach turn follows up to four phases: pre-trade, play-card, crash settlement (if triggered), and post-trade before ending the turn.\n- Phase 1 (pre-trade): Buy and/or sell any company at current prices, then play exactly one card from your hand.\n- Phase 2 (settlement): Playing a card immediately updates prices, pays dividends, applies splits (if enabled), and resolves crashes ($200/share). Any player owing on 2+ crashed companies must submit a settle-crashes order.\n- Phase 3 (post-trade): After settlement completes, if the active player still has at least 1 card in hand, they may buy/sell only companies NOT affected by the card played this turn, then submit end-turn.\n- Final-card rule: When the active player plays their last card (0 cards left in hand), post-trade is skipped and the turn advances immediately after settlement.\n\n## Trading, Post-Trade Locks & 10-Share Cap\nTrades execute instantaneously at the current displayed company price with integer share quantities.\n- Buy requires cash >= quantity * currentPrice; sell requires holdings[companyId] >= quantity.\n- Post-trade locks: During post-trade, any company in affectedCompanies (every company modified by this turn's played card) is locked and cannot be bought or sold (ruleCode: AFFECTED_COMPANY).\n- 10-share cap (purchaseLimit variant): When purchaseLimit is enabled, a player may purchase at most 10 total shares per turn across pre-trade and post-trade combined (ruleCode: PURCHASE_LIMIT). Selling has no cap and does not refund the purchase quota.\n\n## Market Cards (Kinds A–E)\nEach card names one company (slot-a..slot-d) and has a kind (A–E). Kind A affects all four companies with no target; kinds B–E require a distinct targetCompanyId.\n- Kind A: Named company +1000; the other 3 companies -100 each (targetCompanyId must be omitted).\n- Kind B: Named company x2; chosen other company /2 (requires targetCompanyId != named).\n- Kind C: Chosen other company x2; named company /2 (requires targetCompanyId != named).\n- Kind D: Named company +600; chosen other company -300 (requires targetCompanyId != named).\n- Kind E: Chosen other company +600; named company -500 (requires targetCompanyId != named).\n\n## Price Bounds & Rounding (1500 / 2 -> 700)\nDisplayed prices are always multiples of 100 between 100 and 2500. Halving an odd hundred rounds DOWN to the lower 100.\n- Card operations compute an exact raw price first (e.g., 1500 / 2 = 750, 100 / 2 = 50, 2000 * 2 = 4000).\n- Rounding rule: Displayed prices floor to the nearest 100 via Math.floor(raw / 100) * 100, then clamp to [100, 2500]. Example: 1500 / 2 -> 750 -> 700; 300 / 2 -> 150 -> 100.\n- Crash threshold: Any raw price strictly below 100 (such as 100 / 2 = 50 or 200 - 300 = -100) triggers a crash and clamps the displayed price to 100.\n- Dividend threshold: Any raw price strictly above 2500 triggers a dividend of (raw - 2500) per share.\n\n## Dividends-Before-Crashes (Q4) & Share Splits\nWhen a card pushes a company above 2500, excess dividends are paid to all shareholders BEFORE any crash charges are evaluated, and optional 2-for-1 splits reset the price to 1300.\n- Q4 ordering (dividends-before-crashes): All dividend payouts (shares * (raw - 2500)) are credited to player cash BEFORE crash settlement charges ($200/share) are evaluated.\n- Without splits (options.splits = false): The over-limit company pays its excess dividend and its displayed price caps at 2500.\n- With splits (options.splits = true): After paying the excess dividend, every shareholder's shares in the over-limit company double (2-for-1 split) and its displayed price resets to 1300.\n\n## Crash Settlement ($200/Share) & Elimination\nEvery non-eliminated shareholder of a crashed company (raw price < 100) owes $200 per share held or must surrender all shares of that company.\n- Crash charge is exactly 200 per share held (after any split on the same card).\n- For each crashed company settled: if cash >= charge, the player MUST pay the charge in full and keeps their shares; if cash < charge, the player keeps their cash and surrenders all shares of that company (holdings set to 0).\n- Single-company crash: If a player holds shares in only 1 crashed company, settlement executes automatically.\n- Multi-company crash: If a player holds shares in 2+ crashed companies, they enter settlement and must submit settle-crashes with an exact permutation of their pending crashed companies.\n- Elimination: Once all pending crash settlements finish, any non-eliminated player with 0 cash and 0 shares across all four companies is eliminated and their remaining hand is discarded.\n\n## End Conditions & Scoring\nA match ends immediately on last-player-standing, all-eliminated, or when all surviving players exhaust their hands.\n- last-player-standing: If eliminations leave exactly 1 surviving player, the match ends immediately and that sole survivor wins regardless of remaining cards.\n- all-eliminated: If all players are eliminated simultaneously, the match ends with no winners.\n- hands-exhausted: When every surviving player has 0 cards left in hand, final wealth is calculated as cash + sum(holdings[c] * prices[c]). The highest-wealth survivor(s) win (ties share victory).\n\n## Room Variants & Play Modes\nRooms freeze two optional ruleset variants (splits, purchaseLimit) plus play mode (sync or async with turn clock and pre-queues).\n- splits (boolean): Enables 2-for-1 share splits resetting over-2500 companies to 1300 after dividends.\n- purchaseLimit (boolean): Enforces the 10-share total buy cap per turn.\n- mode (sync | async): Async rooms add per-turn deadlines, optional office-hours clock pause, and private player pre-queues (auto_immediate or timeout_only).\n\n## Agent Policy, Identity Disclosure & PlayerView Isolation\nRooms declare an agentPolicy (open, humans_only, or clanker_arena). Agent writes require verified { model, harness } disclosure and only ever observe PlayerView.\n- open: Both human browser sessions and authorized AI agents may play.\n- humans_only: All agent API/MCP reads and writes are rejected with 403 AGENTS_DISABLED_FOR_ROOM.\n- clanker_arena: Only authorized AI agents may execute gameplay commands or pre-queue writes; human browser sessions spectate.\n- Fail-closed identity disclosure: Every agent gameplay write requires a non-placeholder { model, harness } (via grant default, X-LB-Agent-* headers, or inline agentIdentity) or fails with 422 AGENT_IDENTITY_REQUIRED.\n- PlayerView-only isolation: Agents never receive server GameState, opponent hand cards, or redacted historical cards.\n\n> **Room Theme & Currency:** currency=USD ($), companies: slot-a=NVIDIA (NVDA), slot-b=Anthropic (ANT), slot-c=Cognition (COGN), slot-d=SpaceXSI (SPXI)"
+}
