@@ -27,5 +27,10 @@
   "saboteur_damage_weight": 1.5,
   "saboteur_expected_damage_weight": 0.6,
   "saboteur_elimination_bonus": 15000.0,
-  "saboteur_crash_guard_overrides_crash_rule": false
+  "saboteur_crash_guard_overrides_crash_rule": false,
+  "dynamic_game_progress": true,
+  "opponent_trade_lookahead": true,
+  "shared_split_penalty_weight": 0.0,
+  "post_split_dump_weight": 0.0,
+  "downside_exposure_weight": 0.0
 }

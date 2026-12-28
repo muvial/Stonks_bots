@@ -29,7 +29,10 @@ class CardCounter:
         self,
         played_card_ids: Iterable[str] = (),
         viewer_hand: Iterable[Card] = (),
+        total_dealt: Optional[int] = None,
     ) -> None:
+        # Cards actually dealt in this match (players x hand size). None => legacy 60.
+        self.total_dealt: Optional[int] = total_dealt
         self.full_deck: List[Card] = build_full_deck()
         self.played_ids: Set[str] = set(played_card_ids)
         self.viewer_hand_ids: Set[str] = {c.id for c in viewer_hand}
@@ -50,6 +53,7 @@ class CardCounter:
         events: Iterable[Dict[str, Any]],
         viewer_hand: Iterable[Card],
         up_to_seq: Optional[int] = None,
+        total_dealt: Optional[int] = None,
     ) -> "CardCounter":
         played: List[str] = []
         for ev in events:
@@ -59,7 +63,7 @@ class CardCounter:
                 cid = (ev.get("payload") or {}).get("cardId")
                 if cid:
                     played.append(cid)
-        return cls(played_card_ids=played, viewer_hand=viewer_hand)
+        return cls(played_card_ids=played, viewer_hand=viewer_hand, total_dealt=total_dealt)
 
     @property
     def unknown_pool_size(self) -> int:
@@ -69,10 +73,32 @@ class CardCounter:
     def played_count(self) -> int:
         return len(self.played_ids)
 
+    CARDS_PER_PLAYER = 10
+
+    def set_match_players(self, num_players: int, cards_per_player: Optional[int] = None) -> None:
+        """Record how many cards were dealt: players x cards per player (30 for 3 players, 40 for 4...)."""
+        per = cards_per_player or self.CARDS_PER_PLAYER
+        if num_players > 0:
+            self.total_dealt = int(num_players) * int(per)
+
+    @property
+    def dealt_cards(self) -> int:
+        return int(self.total_dealt) if self.total_dealt else 60
+
     @property
     def game_progress(self) -> float:
-        """Fraction of a 60-card 6-player match elapsed (clamped to [0, 1])."""
-        return min(1.0, self.played_count / 60.0)
+        """Fraction of the dealt cards already played (clamped to [0, 1]).
+
+        Uses the real dealt count when known (30 in a 3-player match, 40 with 4 players,
+        60 with 6); falls back to the legacy 60-card assumption otherwise.
+        """
+        return min(1.0, self.played_count / float(max(1, self.dealt_cards)))
+
+    def cards_in_play_remaining(self) -> int:
+        """Cards still held by players (dealt, not yet played), estimated from dealt count."""
+        if not self.total_dealt:
+            return self.unknown_pool_size
+        return max(0, min(self.unknown_pool_size, int(self.total_dealt) - self.played_count))
 
     def remaining_face_count(self, company_id: str, kind: str) -> int:
         return self.unknown_by_face.get(f"{company_id}:{kind}", 0)
