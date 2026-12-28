@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .card_counter import CardCounter
+from .card_counter import CardCounter, hypergeom_at_least_one
 from .models import COMPANIES, Card, GameState, Trade, TurnOutcome, TurnPlan
 from .rules import (
     CRASH_CHARGE_PER_SHARE,
@@ -35,6 +35,12 @@ class BotConfig:
     endgame_turns_threshold: int = 2
     endgame_safety_multiplier: float = 1.5
     opponent_greedy_top_k: int = 4
+    # v2 upgrades (0 / False reproduces the v1 engine exactly)
+    dynamic_game_progress: bool = False
+    shared_split_penalty_weight: float = 0.0
+    post_split_dump_weight: float = 0.0
+    downside_exposure_weight: float = 0.0
+    opponent_trade_lookahead: bool = False
     chat_enabled: bool = True
     chat_split_lead_message: str = "Suck it, bitches!"
     profile: str = "Aggro"
@@ -91,6 +97,8 @@ class DecisionEngine:
             raise ValueError(f"Player {player_id} cannot act (eliminated or empty hand)")
 
         counter = card_counter or CardCounter.from_events(events or [], player.hand)
+        if self.config.dynamic_game_progress and not counter.total_dealt:
+            counter.set_match_players(len(state.turn_order))
 
         # Deduplicate cards by face (e.g. slot-c:D:3 and slot-c:D:4 are identical)
         unique_cards: List[Card] = []
@@ -451,6 +459,19 @@ class DecisionEngine:
         player_id: str,
         counter: CardCounter,
     ) -> Tuple[float, float, Dict[str, float]]:
+        my_nw, best_opp, exp_prices, _, _ = self._simulate_expected_round_full(
+            post_turn_state, player_id, counter
+        )
+        return my_nw, best_opp, exp_prices
+
+    def _simulate_expected_round_full(
+        self,
+        post_turn_state: GameState,
+        player_id: str,
+        counter: CardCounter,
+    ) -> Tuple[float, float, Dict[str, float], Dict[str, float], Dict[str, Dict[str, float]]]:
+        """Opponent-round model. Returns (my_nw, best_opp_nw, prices, cash, holdings) after the round."""
+        cfg_trades = self.config.opponent_trade_lookahead
         opps = self._opponents_until_next_turn(post_turn_state, player_id)
         exp_prices: Dict[str, float] = {c: float(post_turn_state.prices[c]) for c in COMPANIES}
         exp_cash: Dict[str, float] = {
@@ -471,7 +492,7 @@ class DecisionEngine:
                 ),
                 default=0.0,
             )
-            return my_nw, best_opp, exp_prices
+            return my_nw, best_opp, exp_prices, exp_cash, exp_holdings
 
         for opp_id in opps:
             opp = post_turn_state.players[opp_id]
@@ -515,6 +536,12 @@ class DecisionEngine:
             p_c = counter.prob_player_holds_face(h, attack_target, "C") if attack_target != own_best else 0.0
             p_d = counter.prob_player_holds_face(h, own_best, "D")
             p_e = counter.prob_player_holds_face(h, attack_target, "E") if attack_target != own_best else 0.0
+
+            if cfg_trades:
+                self._model_opponent_trades(
+                    post_turn_state, opp_id, counter, h, own_best, attack_target,
+                    exp_prices, exp_cash, exp_holdings,
+                )
 
             weights = {
                 "A": p_a * 1.4,
@@ -564,7 +591,193 @@ class DecisionEngine:
             ),
             default=0.0,
         )
-        return my_nw, best_opp, exp_prices
+        return my_nw, best_opp, exp_prices, exp_cash, exp_holdings
+
+    def _model_opponent_trades(
+        self,
+        post_turn_state: GameState,
+        opp_id: str,
+        counter: CardCounter,
+        hand_size: int,
+        own_best: str,
+        attack_target: str,
+        exp_prices: Dict[str, float],
+        exp_cash: Dict[str, float],
+        exp_holdings: Dict[str, Dict[str, float]],
+    ) -> None:
+        """Upgrade 4: let the modeled opponent trade before playing.
+
+        - Profit taking / dump: if the opponent holds a stock that still has halve/drop
+          cards outstanding and the opponent is likely to be the one dropping it (its own
+          E/C cards, or it is the stock they would attack), or it is a post-split stack
+          (>= 20 shares near the 1,300 reset price), the opponent sells part of it first.
+        - Rotation: the sale proceeds (plus spare cash) are used to buy up to the purchase
+          limit of the stock the opponent is expected to pump.
+        Mutates exp_cash / exp_holdings in place.
+        """
+        opp = post_turn_state.players[opp_id]
+        pool = max(1, counter.unknown_pool_size)
+        cap = PURCHASE_LIMIT_CAP if post_turn_state.options.purchase_limit else 10**9
+        bought = 0.0
+        for c in COMPANIES:
+            sh = exp_holdings[opp_id][c]
+            if sh <= 0:
+                continue
+            price = exp_prices[c]
+            dn = counter.downward_cards_against(c)
+            severe = dn["halve"] + dn["minus_500"]
+            if severe <= 0:
+                continue
+            # Chance this opponent holds a card that halves/drops c.
+            p_holds = hypergeom_at_least_one(pool, severe, hand_size)
+            own_severe = counter.remaining_face_count(c, "E") + counter.remaining_face_count(c, "C")
+            # Incentive: would they play that card? Strong if c is not their main holding,
+            # or if c is the stock they are modeled to attack.
+            if c == attack_target and c != own_best:
+                incentive = 0.9
+            elif own_severe > 0 and c != own_best:
+                incentive = 0.6
+            else:
+                incentive = 0.25
+            post_split_stack = sh >= 20 and 1100 <= price <= 1500
+            if post_split_stack:
+                incentive = max(incentive, 0.75)
+            frac = min(1.0, p_holds * incentive)
+            if frac <= 0.02:
+                continue
+            sell = sh * frac
+            exp_holdings[opp_id][c] = sh - sell
+            exp_cash[opp_id] += sell * price
+
+        # Rotate spare cash into the stock they are expected to pump.
+        pump = own_best
+        price = exp_prices[pump]
+        if price > 0 and bought < cap:
+            reserve = 0.0
+            affordable = exp_cash[opp_id] - reserve
+            if affordable >= price:
+                qty = min(cap - bought, affordable // price)
+                # Only rotate if the deck bias for the pump stock is not negative.
+                if qty > 0 and counter.company_deck_bias(pump, int(price)) >= -0.2:
+                    exp_cash[opp_id] -= qty * price
+                    exp_holdings[opp_id][pump] += qty
+
+    # ------------------------------------------------------------------
+    # v2 risk upgrades
+    # ------------------------------------------------------------------
+    def _opponents_acting_before_us(self, st: GameState, player_id: str) -> List[str]:
+        return self._opponents_until_next_turn(st, player_id)
+
+    def _threat_fraction(self, counter: CardCounter, cid: str, opp_cards: int) -> float:
+        """Share of the cards still held by players that can halve or drop cid (-500)."""
+        dn = counter.downward_cards_against(cid)
+        severe = dn["halve"] + dn["minus_500"] + 0.5 * dn["minus_300"]
+        denom = max(1, counter.cards_in_play_remaining() if counter.total_dealt else counter.unknown_pool_size)
+        if opp_cards <= 0:
+            return 0.0
+        # expected threatening cards among the opponents acting before us, normalized
+        expected = severe * min(opp_cards, denom) / denom
+        return max(0.0, min(1.0, expected / 2.0))
+
+    def _split_risk_adjustments(
+        self,
+        before_state: GameState,
+        outcome: TurnOutcome,
+        player_id: str,
+        counter: CardCounter,
+    ) -> Dict[str, float]:
+        """Upgrades 1 & 2.
+
+        shared_split: value (dividends + split gain) handed to opponents by splits we trigger,
+                      weighted up for the leader / close contenders.
+        dump_risk:    expected loss on our post-split stack if an opponent holding a large
+                      stack of that stock acts before us and sells high then drops/halves it.
+        exposure:     downside from remaining halve/drop cards on stocks we hold after the
+                      turn, emphasized for stocks we just split or bought at a high price.
+        """
+        cfg = self.config
+        st = outcome.state
+        me = st.players[player_id]
+        out = {"shared_split": 0.0, "dump_risk": 0.0, "exposure": 0.0}
+        if me.eliminated:
+            return out
+        opps_before = self._opponents_acting_before_us(st, player_id)
+        opp_cards = sum(st.players[o].hand_size for o in opps_before)
+
+        opp_nw_before = {
+            pid: p.net_worth(before_state.prices)
+            for pid, p in before_state.players.items()
+            if pid != player_id and not p.eliminated
+        }
+        best_opp_before = max(opp_nw_before.values(), default=0.0)
+        my_nw_before = before_state.players[player_id].net_worth(before_state.prices)
+
+        split_ids = [sp.company_id for sp in outcome.splits]
+        if cfg.shared_split_penalty_weight > 0 and split_ids:
+            for cid in split_ids:
+                div = sum(d.dividend_per_share for d in outcome.dividends if d.company_id == cid)
+                price_before = before_state.prices[cid]
+                # Our stake right before the card: the split company is locked for post-trades,
+                # so end holdings = 2x the pre-card stake.
+                my_sh_before = me.holdings[cid] // 2
+                my_gain = my_sh_before * div + (2 * my_sh_before * 1300 - my_sh_before * price_before)
+                for pid, nw in opp_nw_before.items():
+                    sh = before_state.players[pid].holdings[cid]
+                    if sh <= 0:
+                        continue
+                    gain = sh * div + (2 * sh * 1300 - sh * price_before)
+                    # Only the part of an opponent's gain that exceeds our own gain counts as a
+                    # relative gift; a split we benefit from at least as much is not penalized.
+                    gain = max(0.0, gain - max(0.0, my_gain))
+                    if gain <= 0:
+                        continue
+                    # Leader or close contender (within 15% of the best opponent or of us).
+                    ref = max(best_opp_before, my_nw_before, 1.0)
+                    if nw >= best_opp_before - 1e-6:
+                        w = 1.5
+                    elif (best_opp_before - nw) <= 0.15 * ref:
+                        w = 1.25
+                    else:
+                        w = 1.0
+                    out["shared_split"] += gain * w
+            out["shared_split"] *= cfg.shared_split_penalty_weight
+
+        if cfg.post_split_dump_weight > 0 and split_ids and opps_before:
+            for cid in split_ids:
+                my_sh = me.holdings[cid]
+                if my_sh <= 0:
+                    continue
+                threat = self._threat_fraction(counter, cid, opp_cards)
+                if threat <= 0:
+                    continue
+                worst_stack = 0.0
+                for oid in opps_before:
+                    opp_sh = st.players[oid].holdings[cid]
+                    # large stack: at least 20 shares after the split, or at least as many as we hold
+                    if opp_sh >= 20 or (opp_sh > 0 and opp_sh >= my_sh):
+                        worst_stack = max(worst_stack, opp_sh)
+                if worst_stack <= 0:
+                    continue
+                stack_factor = min(1.0, worst_stack / float(worst_stack + my_sh) * 2.0)
+                # A dump after a split: sell at ~1300 then drop ~500 (E) or halve to ~600.
+                drop = 500.0
+                out["dump_risk"] += my_sh * drop * threat * stack_factor
+            out["dump_risk"] *= cfg.post_split_dump_weight
+
+        if cfg.downside_exposure_weight > 0 and opp_cards > 0:
+            for cid in COMPANIES:
+                sh = me.holdings[cid]
+                if sh <= 0:
+                    continue
+                price = st.prices[cid]
+                threat = self._threat_fraction(counter, cid, opp_cards)
+                if threat <= 0:
+                    continue
+                emphasis = 1.0 if cid in split_ids else (0.6 if price >= 1600 else 0.25)
+                loss_per_share = min(price - 100, 0.5 * price)
+                out["exposure"] += sh * loss_per_share * threat * emphasis
+            out["exposure"] *= cfg.downside_exposure_weight
+        return out
 
     @staticmethod
     def _calc_nw(cash: float, holdings: Dict[str, float], prices: Dict[str, float]) -> float:
@@ -611,7 +824,9 @@ class DecisionEngine:
         )
 
         crash_report = self.assess_crash_risk(st, player_id, counter)
-        adj_exp_my_nw = exp_my_nw - crash_report.expected_crash_loss
+        risk_adj = self._split_risk_adjustments(before_state, outcome, player_id, counter)
+        v2_penalty = risk_adj["shared_split"] + risk_adj["dump_risk"] + risk_adj["exposure"]
+        adj_exp_my_nw = exp_my_nw - crash_report.expected_crash_loss - risk_adj["dump_risk"] - risk_adj["exposure"]
 
         exp_lead = adj_exp_my_nw - exp_best_opp_nw
 
@@ -657,6 +872,7 @@ class DecisionEngine:
             + upside_bonus
             + conc_bonus
             - guard_penalty
+            - risk_adj["shared_split"]
         )
 
         diag = {
@@ -672,6 +888,9 @@ class DecisionEngine:
             "max_crash_prob": round(crash_report.max_crash_prob, 4),
             "expected_crash_loss": round(crash_report.expected_crash_loss, 1),
             "vulnerable_companies": crash_report.vulnerable_companies,
+            "shared_split_penalty": round(risk_adj["shared_split"], 1),
+            "post_split_dump_risk": round(risk_adj["dump_risk"], 1),
+            "downside_exposure": round(risk_adj["exposure"], 1),
             "end_cash": me_after.cash,
             "end_holdings": dict(me_after.holdings),
             "end_prices": dict(st.prices),
@@ -722,6 +941,7 @@ class DecisionEngine:
         # Expected damage/gain over the opponents' round (card-counting model)
         exp_my, exp_opp_total, exp_damage = self._simulate_expected_round_all(st, player_id, counter)
         crash_report = self.assess_crash_risk(st, player_id, counter)
+        risk_adj = self._split_risk_adjustments(before_state, outcome, player_id, counter)
 
         victims = self._crash_victims(outcome, player_id)
         guard_penalty = (
@@ -741,6 +961,9 @@ class DecisionEngine:
             + (cfg.split_lead_bonus if outcome.split_put_in_lead else 0.0)
             - crash_report.expected_crash_loss
             - guard_penalty
+            - risk_adj["shared_split"]
+            - risk_adj["dump_risk"]
+            - risk_adj["exposure"]
         )
         diag = {
             "immediate_nw": int(my_after),
@@ -757,6 +980,9 @@ class DecisionEngine:
             "max_crash_prob": round(crash_report.max_crash_prob, 4),
             "expected_crash_loss": round(crash_report.expected_crash_loss, 1),
             "vulnerable_companies": crash_report.vulnerable_companies,
+            "shared_split_penalty": round(risk_adj["shared_split"], 1),
+            "post_split_dump_risk": round(risk_adj["dump_risk"], 1),
+            "downside_exposure": round(risk_adj["exposure"], 1),
             "end_cash": me_after.cash,
             "end_holdings": dict(me_after.holdings),
             "end_prices": dict(st.prices),
@@ -809,14 +1035,19 @@ class DecisionEngine:
         counter: CardCounter,
     ) -> Tuple[float, float, float]:
         """Reuse the opponent model; return (exp_my_nw, exp_total_opp_nw, expected damage to opponents)."""
-        exp_my, _, exp_prices = self._simulate_expected_round(post_turn_state, player_id, counter)
-        # _simulate_expected_round returns prices only; approximate opponent totals from
-        # current holdings valued at expected prices (opponents' own trades ignored).
+        exp_my, _, exp_prices, exp_cash, exp_holdings = self._simulate_expected_round_full(
+            post_turn_state, player_id, counter
+        )
+        # With opponent_trade_lookahead, exp_cash/exp_holdings include opponents' modeled
+        # sells and rotations; otherwise they are the unchanged post-turn positions.
         total_now = 0.0
         total_exp = 0.0
         for pid, p in post_turn_state.players.items():
             if pid == player_id or p.eliminated:
                 continue
             total_now += p.net_worth(post_turn_state.prices)
-            total_exp += p.cash + sum(p.holdings[c] * exp_prices[c] for c in COMPANIES)
+            if self.config.opponent_trade_lookahead:
+                total_exp += self._calc_nw(exp_cash[pid], exp_holdings[pid], exp_prices)
+            else:
+                total_exp += p.cash + sum(p.holdings[c] * exp_prices[c] for c in COMPANIES)
         return exp_my, total_exp, total_now - total_exp
