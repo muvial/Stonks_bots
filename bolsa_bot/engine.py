@@ -43,7 +43,7 @@ class BotConfig:
         default_factory=lambda: {
             "model": "bolsa-bot-aggro",
             "harness": "grok-bot",
-            "skillTag": "Aggro",
+            "skillTag": "aggro",
         }
     )
     # Saboteur-only weights (ignored by Aggro)

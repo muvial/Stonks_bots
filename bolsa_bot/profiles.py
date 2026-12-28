@@ -31,7 +31,7 @@ def load_profile(name: str, profiles_dir: Path = PROFILES_DIR) -> BotConfig:
     cfg.agent_identity = {
         "model": f"bolsa-bot-{canonical.lower()}",
         "harness": "grok-bot",
-        "skillTag": canonical,
+        "skillTag": canonical.lower(),
     }
     return cfg
 
