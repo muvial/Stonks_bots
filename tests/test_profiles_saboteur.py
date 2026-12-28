@@ -13,7 +13,7 @@ from bolsa_bot import Card, GameOptions, GameState, PlayerState, TurnPlan, Rules
 from bolsa_bot.decide import decide, settlement_pending, choose_settlement_order, load_raw_state
 from bolsa_bot.engine import DecisionEngine
 from bolsa_bot.models import COMPANIES
-from bolsa_bot.profiles import load_profile
+from bolsa_bot.profiles import list_profiles, load_profile
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -34,10 +34,19 @@ class TestProfiles(unittest.TestCase):
     def test_identities(self):
         a = load_profile("Aggro").agent_identity
         s = load_profile("saboteur").agent_identity
-        self.assertEqual(a, {"model": "bolsa-bot-aggro", "harness": "grok-bot", "skillTag": "Aggro"})
-        self.assertEqual(s, {"model": "bolsa-bot-saboteur", "harness": "grok-bot", "skillTag": "Saboteur"})
+        self.assertEqual(a, {"model": "bolsa-bot-aggro", "harness": "grok-bot", "skillTag": "aggro"})
+        self.assertEqual(s, {"model": "bolsa-bot-saboteur", "harness": "grok-bot", "skillTag": "saboteur"})
         self.assertEqual(load_profile("Aggro").strategy, "aggro")
         self.assertEqual(load_profile("Saboteur").strategy, "saboteur")
+
+    def test_skill_tags_are_lowercase_for_every_profile(self):
+        names = list_profiles()
+        self.assertGreaterEqual(len(names), 1)
+        for name in names:
+            tag = load_profile(name).agent_identity["skillTag"]
+            self.assertEqual(tag, name.lower())
+            self.assertEqual(tag, tag.lower())
+            self.assertNotRegex(tag, r"[A-Z]")
 
 
 class TestSaboteurCrashRule(unittest.TestCase):
@@ -151,7 +160,7 @@ class TestDecideCli(unittest.TestCase):
         self.rooms.write_text(json.dumps({"sample-room-active": "Aggro"}))
         out = decide(str(self.state), rooms_path=self.rooms)
         self.assertEqual(out["profile"], "Aggro")
-        self.assertEqual(out["plan"]["agentIdentity"]["skillTag"], "Aggro")
+        self.assertEqual(out["plan"]["agentIdentity"]["skillTag"], "aggro")
 
     def test_settlement(self):
         s = make_raw_state()

@@ -21,7 +21,7 @@
   "agent_identity": {
     "model": "bolsa-bot-saboteur",
     "harness": "grok-bot",
-    "skillTag": "Saboteur"
+    "skillTag": "saboteur"
   },
   "saboteur_own_gain_weight": 1.0,
   "saboteur_damage_weight": 1.5,

@@ -21,6 +21,6 @@
   "agent_identity": {
     "model": "bolsa-bot-aggro",
     "harness": "grok-bot",
-    "skillTag": "Aggro"
+    "skillTag": "aggro"
   }
 }

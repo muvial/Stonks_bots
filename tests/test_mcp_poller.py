@@ -109,7 +109,7 @@ class TestAuth(AuthTmpMixin, unittest.TestCase):
 class TestMcpClient(AuthTmpMixin, unittest.TestCase):
     def client(self):
         return HttpMcpGameClient(url=self.mock.base + "/api/mcp",
-                                 agent_identity={"model": "bolsa-bot-aggro", "harness": "grok-bot", "skillTag": "Aggro"})
+                                 agent_identity={"model": "bolsa-bot-aggro", "harness": "grok-bot", "skillTag": "aggro"})
 
     def test_initialize_session_and_parse_text_and_sse(self):
         auth._store_tokens("cid", {"access_token": "access-1", "refresh_token": "r", "expires_in": 3600})
@@ -192,7 +192,7 @@ class TestPoller(AuthTmpMixin, unittest.TestCase):
         self.assertTrue(ex["endTurn"])
         decl = self.mock.tool_calls("declare_agent_identity")
         self.assertEqual(len(decl), 1)
-        self.assertEqual(decl[0]["msg"]["params"]["arguments"]["skillTag"], "Saboteur")
+        self.assertEqual(decl[0]["msg"]["params"]["arguments"]["skillTag"], "saboteur")
         # second cycle: same revision -> no second action
         self.assertEqual(p.run_once(), [])
         self.assertEqual(len(self.executed), 1)
