@@ -75,7 +75,7 @@ The poller acts only in rooms listed in `rooms.json`.
 python3 run_bot.py status
 ```
 
-`start_poller.sh` refuses to start until login has stored tokens in `secrets/token.json`. Pass an interval in seconds to force a fixed poll rate: `./start_poller.sh 30`.
+`start_poller.sh` refuses to start until login has stored tokens in `secrets/token.json`. It launches `supervise.sh`, which keeps `python3 run_bot.py poll` running. Pass an interval in seconds to force a fixed poll rate: `./start_poller.sh 30`. `stop_poller.sh` stops the supervisor and its child.
 
 The poller refreshes tokens, ignores unassigned rooms, and plays assigned rooms when it is your turn.
 
@@ -116,3 +116,15 @@ python3 run_bot.py poll --once
 - Keep `secrets/`, `state/`, `logs/`, and `rooms.json` out of git.
 - Token values are never printed by `status` or the poller.
 - Review a profile before assigning it to a live room.
+
+## Self-healing (watchdog + supervisor)
+
+- Every HTTP call has a connect/read socket timeout (MCP 20 s, token endpoint 15 s) and a hard total deadline per response (MCP 45 s, token endpoint 30 s). SSE responses return as soon as the matching JSON-RPC reply arrives, so a stream kept open with keep-alives cannot block the poller.
+- After a transient poll error the loop retries after `interval_error_s` (10 s) instead of dropping to the idle interval, which is what made the poller look frozen after a read timeout during a live match.
+- A failed turn execution is not recorded in `state/acted.json`, so it is retried next cycle. Successful ones are recorded, and `expectedRevision` makes a stale replay be rejected by the server.
+- Watchdog thread: if a running cycle makes no network progress for `watchdog_stall_s` (90 s), or no cycle finishes within planned wait + `watchdog_grace_s`, it logs `event: watchdog` to `logs/actions.jsonl` and exits with `os._exit(1)`.
+- `supervise.sh` restarts `python3 run_bot.py poll` whenever it exits (3 s backoff, doubling to 30 s; 60 s if not logged in, exit 3). `start_poller.sh` starts the supervisor (`state/supervisor.pid`; child pid in `state/poller.pid`), `stop_poller.sh` stops the supervisor and its child (and a legacy unsupervised poller).
+
+## Auto-stop when a game ends
+
+After each assigned room's state is fetched, if `classify_room` reports `finished`, the poller removes that room from `rooms.json` and logs an `auto_unassign` event. The bot then stops acting in that room. You can also unassign a room yourself with `python3 run_bot.py unassign <roomId>`.

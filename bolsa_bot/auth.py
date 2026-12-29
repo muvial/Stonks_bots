@@ -63,13 +63,19 @@ def _read_json(path: Path) -> Dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8") or "{}")
 
 
-def _post(url: str, *, data: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None, timeout: float = 30) -> Dict[str, Any]:
+def _post(url: str, *, data: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None, timeout: float = 15,
+          deadline: float = 30) -> Dict[str, Any]:
+    from .httputil import note_progress, read_body
+    note_progress()
     req = urllib.request.Request(url, data=data, method="POST", headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8")
+            body = read_body(resp, read_timeout=timeout, deadline_s=deadline).decode("utf-8")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:500]
+        try:
+            detail = read_body(exc, read_timeout=timeout, deadline_s=deadline).decode("utf-8", "replace")[:500]
+        except Exception:
+            detail = ""
         raise AuthError(f"HTTP {exc.code} from {url}: {detail}") from None
     return json.loads(body) if body.strip() else {}
 

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
 from . import auth
+from .httputil import DeadlineExceeded, note_progress, read_body, sse_response_complete
 
 MCP_URL = auth.RESOURCE
 PROTOCOL_VERSION = "2025-06-18"
@@ -80,11 +82,13 @@ def parse_tool_result(result: Any) -> Any:
 
 class HttpMcpGameClient:
     def __init__(self, url: str = MCP_URL, agent_identity: Optional[Dict[str, str]] = None,
-                 token_provider=None, timeout: float = 60):
+                 token_provider=None, timeout: float = 20, deadline: float = 45):
         self.url = url
         self.agent_identity = agent_identity
         self.token_provider = token_provider or auth.get_access_token
+        # timeout: connect + per-read socket timeout. deadline: hard cap on one whole response.
         self.timeout = timeout
+        self.deadline = deadline
         self.session_id: Optional[str] = None
         self._id = 0
         self.initialized = False
@@ -109,16 +113,31 @@ class HttpMcpGameClient:
                 h["X-LB-Agent-Skill-Tag"] = self.agent_identity["skillTag"]
         return h
 
+    def _read_error_detail(self, exc: urllib.error.HTTPError) -> str:
+        try:
+            return read_body(exc, read_timeout=self.timeout, deadline_s=self.deadline).decode("utf-8", "replace")[:500]
+        except Exception:
+            return ""
+
     def _send(self, payload: Dict[str, Any], retry_auth: bool = True) -> Optional[Dict[str, Any]]:
+        note_progress()
         token = self.token_provider()
+        note_progress()
         req = urllib.request.Request(self.url, data=json.dumps(payload).encode(), method="POST",
                                      headers=self._headers(token))
+        expect_id = payload.get("id")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 sid = resp.headers.get("Mcp-Session-Id")
                 if sid:
                     self.session_id = sid
-                body = resp.read().decode("utf-8")
+                if expect_id is None:
+                    # Notification: the server answers 202 with no body. Never wait on a stream for it.
+                    body = ""
+                else:
+                    stop = lambda buf: sse_response_complete(buf, expect_id)
+                    body = read_body(resp, read_timeout=self.timeout, deadline_s=self.deadline,
+                                     stop_when=stop).decode("utf-8")
                 ctype = resp.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and retry_auth:
@@ -133,8 +152,12 @@ class HttpMcpGameClient:
             retry_after_hdr = exc.headers.get("Retry-After") if exc.headers else None
             if exc.code == 429 or retry_after_hdr:
                 raise RateLimited(exc.code, parse_retry_after(retry_after_hdr)) from None
-            detail = exc.read().decode("utf-8", "replace")[:500]
+            detail = self._read_error_detail(exc)
             raise McpError(f"HTTP {exc.code}: {detail}", status=exc.code) from None
+        except DeadlineExceeded:
+            raise
+        except (socket.timeout, TimeoutError) as exc:
+            raise TimeoutError(f"The read operation timed out ({self.url})") from exc
         if not body.strip():
             return None
         if "text/event-stream" in ctype:
