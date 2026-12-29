@@ -219,6 +219,8 @@ def cmd_poll(args) -> int:
     if args.once:
         print(json.dumps(poller.run_once(), indent=2))
         return 0
+    from bolsa_bot.poller import start_watchdog
+    start_watchdog(poller)
     poller.loop(args.interval)
     return 0
 

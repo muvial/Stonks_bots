@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -32,6 +34,14 @@ DEFAULTS = {
     "rate_limit_factor": 2,
     "max_acted_entries": 5000,
     "interval_s": 120,
+    # After a transient error (timeout, network, bad JSON...) retry soon instead of
+    # dropping to the idle interval.
+    "interval_error_s": 10,
+    # Watchdog: exit if a poll cycle has been running longer than this...
+    "watchdog_stall_s": 90,
+    # ...or if no cycle has finished for (planned wait + this grace).
+    "watchdog_grace_s": 90,
+    "max_event_pages": 25,
 }
 
 
@@ -176,13 +186,17 @@ class Poller:
             # events are paginated from the start; fetch forward if the log is long
             if events and len(events) >= 200:
                 all_ev = list(events)
-                while True:
+                pages = 1
+                max_pages = int(poller_config().get("max_event_pages", 25))
+                while pages < max_pages:
                     more = _events_list(self.client.get_room_events(room_id, all_ev[-1].get("seq", 0), 200)) or []
+                    pages += 1
                     if not more:
                         break
+                    prev_last = all_ev[-1].get("seq", 0)
                     all_ev.extend(more)
-                    if len(more) < 200:
-                        break
+                    if len(more) < 200 or all_ev[-1].get("seq", 0) <= prev_last:
+                        break  # done, or the server ignored afterSeq (no progress)
                 events = all_ev
         except Exception:
             events = None
@@ -240,7 +254,12 @@ class Poller:
         except Exception as exc:
             result, error = None, str(exc)[:500]
 
-        acted[key] = time.time()
+        # Only remember successful executions. A transient failure (timeout, network) is
+        # retried next cycle; if the failed-looking request actually went through, the
+        # refetched state has a newer revision / is no longer our turn, and a stale
+        # expectedRevision is rejected by the server, so the turn is never played twice.
+        if error is None:
+            acted[key] = time.time()
         if len(acted) > poller_config()["max_acted_entries"]:
             for k in sorted(acted, key=acted.get)[: len(acted) // 2]:
                 acted.pop(k, None)
@@ -304,6 +323,17 @@ class Poller:
                 raise
             except Exception:
                 self.last_states[rid] = None
+                continue
+            # Auto-stop: once a game is over, take the room off the bot.
+            try:
+                if classify_room(self.last_states[rid], time.time(), 0.0) == "finished":
+                    from .profiles import unassign_room
+                    unassign_room(rid, self.rooms_path) if self.rooms_path else unassign_room(rid)
+                    self.last_states.pop(rid, None)
+                    log_action({"roomId": rid, "profile": rooms[rid], "ok": True,
+                                "event": "auto_unassign", "result": "game finished; room unassigned"})
+            except Exception as exc:
+                log_action({"roomId": rid, "ok": False, "event": "auto_unassign", "result": f"error: {str(exc)[:200]}"})
         return done
 
     def next_interval(self, now_s: Optional[float] = None) -> float:
@@ -327,6 +357,9 @@ class Poller:
         """Adaptive loop. A fixed interval (CLI --interval) disables adaptation."""
         cycles = 0
         while True:
+            hb = getattr(self, "heartbeat", None)
+            if hb is not None:
+                hb.cycle_start()
             try:
                 self.run_once()
                 self.rl_hits = 0
@@ -347,12 +380,95 @@ class Poller:
                             "result": "rate limited; backing off"})
             except Exception as exc:
                 log_action({"ok": False, "result": f"poll error: {str(exc)[:400]}"})
-                wait = float(interval) if interval else float(poller_config()["interval_idle_s"])
+                # Transient error: retry on the next (short) cycle, never fall back to idle.
+                wait = float(interval) if interval else float(poller_config().get("interval_error_s", 10))
             cycles += 1
+            hb = getattr(self, "heartbeat", None)
+            if hb is not None:
+                hb.cycle_done(wait)
             if max_cycles is not None and cycles >= max_cycles:
                 self.last_wait = wait
                 return
             sleep(wait)
+
+
+class Heartbeat:
+    """Shared state between the poll loop and the watchdog thread (monotonic clock)."""
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.lock = threading.Lock()
+        now = clock()
+        self.in_cycle = False
+        self.cycle_started = now
+        self.last_done = now
+        self.next_wait = 0.0
+
+    def cycle_start(self) -> None:
+        with self.lock:
+            self.in_cycle = True
+            self.cycle_started = self.clock()
+
+    def cycle_done(self, next_wait: float) -> None:
+        with self.lock:
+            self.in_cycle = False
+            self.last_done = self.clock()
+            try:
+                self.next_wait = max(0.0, float(next_wait))
+            except (TypeError, ValueError):
+                self.next_wait = 0.0
+
+    def stalled(self, stall_s: float, grace_s: float):
+        """Return a reason string if the loop looks hung, else None."""
+        with self.lock:
+            now = self.clock()
+            if self.in_cycle:
+                from .httputil import last_progress
+                since = max(self.cycle_started, last_progress())
+                age = now - since
+                if age > stall_s:
+                    return f"poll cycle made no network progress for {age:.0f}s (limit {stall_s:.0f}s)"
+                return None
+            limit = self.next_wait + grace_s
+            age = now - self.last_done
+            if age > limit:
+                return f"no poll cycle finished for {age:.0f}s (planned wait {self.next_wait:.0f}s + grace {grace_s:.0f}s)"
+            return None
+
+
+def start_watchdog(poller: "Poller", check_every_s: float = 5.0, exit_fn=None) -> Heartbeat:
+    """Daemon thread: if the poll loop stops making progress, log and hard-exit so the
+    supervisor restarts the process. Uses os._exit because the main thread may be stuck
+    in a blocking syscall that ignores ordinary exceptions."""
+    hb = Heartbeat()
+    poller.heartbeat = hb
+    exit_fn = exit_fn or (lambda code: os._exit(code))
+
+    def run() -> None:
+        while True:
+            time.sleep(check_every_s)
+            try:
+                cfg = poller_config()
+                stall = float(cfg.get("watchdog_stall_s", 90))
+                grace = float(cfg.get("watchdog_grace_s", 90))
+                reason = hb.stalled(stall, grace)
+            except Exception:
+                reason = None
+            if reason:
+                try:
+                    log_action({"ok": False, "event": "watchdog", "result": f"watchdog: {reason}; exiting for restart"})
+                except Exception:
+                    pass
+                try:
+                    print(f"watchdog: {reason}; exiting for restart", flush=True)
+                except Exception:
+                    pass
+                exit_fn(1)
+                return
+
+    t = threading.Thread(target=run, name="poller-watchdog", daemon=True)
+    t.start()
+    return hb
 
 
 def _short(x: Any) -> Any:
