@@ -71,7 +71,10 @@ class TestSaboteurCrashRule(unittest.TestCase):
         plan = DecisionEngine(load_profile("Saboteur")).choose_turn(st, "bot", events=[])
         self.assertTrue(plan.diagnostics["crashed_opponents"], plan.diagnostics)
         self.assertIn("weak", plan.diagnostics["crashed_opponents"])
-        self.assertTrue(plan.diagnostics["saboteur_forced_crash"])
+        # Value-aware Saboteur still takes this forcing crash, without the blanket override.
+        self.assertFalse(plan.diagnostics["saboteur_forced_crash"])
+        self.assertTrue(plan.diagnostics["forcing_crash"])
+        self.assertIn("weak", plan.diagnostics["forced_surrender_opponents"])
 
     def test_aggro_not_forced(self):
         st = self.scenario_non_leader()
@@ -80,7 +83,8 @@ class TestSaboteurCrashRule(unittest.TestCase):
 
     def test_prefers_elimination_over_more_damage(self):
         # Two crash options: eliminate small "weak" (low NW) vs crash big holder "rich"
-        # without eliminating (rich has cash to pay). Elimination must win.
+        # without eliminating (rich has cash to pay). Legacy crash-rule ranking still
+        # prefers elimination; the upgraded profile judges crashes by score instead.
         prices = {"slot-a": 1500, "slot-b": 300, "slot-c": 300, "slot-d": 1000}
         st = build(
             prices,
@@ -91,8 +95,15 @@ class TestSaboteurCrashRule(unittest.TestCase):
             ],
             ["slot-d:D:1"],  # D: slot-d +600, target -300 -> crashes a 300 company
         )
+        legacy = load_profile("Saboteur")
+        legacy.saboteur_crash_value_aware = False
+        legacy_plan = DecisionEngine(legacy).choose_turn(st, "bot", events=[])
+        self.assertIn("weak", legacy_plan.diagnostics["eliminated_opponents"], legacy_plan.diagnostics)
+        self.assertTrue(legacy_plan.diagnostics["saboteur_forced_crash"])
+
         plan = DecisionEngine(load_profile("Saboteur")).choose_turn(st, "bot", events=[])
-        self.assertIn("weak", plan.diagnostics["eliminated_opponents"], plan.diagnostics)
+        self.assertFalse(plan.diagnostics["saboteur_forced_crash"], plan.diagnostics)
+        self.assertGreater(plan.diagnostics["crash_plans_available"], 0)
 
     def test_no_crash_available_uses_damage_score(self):
         prices = {"slot-a": 1500, "slot-b": 1500, "slot-c": 1500, "slot-d": 1500}

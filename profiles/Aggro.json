@@ -26,6 +26,9 @@
   "dynamic_game_progress": true,
   "post_split_dump_weight": 1.5,
   "downside_exposure_weight": 0.3,
-  "shared_split_penalty_weight": 0.0,
-  "opponent_trade_lookahead": false
+  "shared_split_penalty_weight": 0,
+  "opponent_trade_lookahead": false,
+  "leader_help_penalty_weight": 0.6,
+  "net_dividend_bonus": true,
+  "endgame_relative_boost": 0.8
 }

@@ -1,6 +1,6 @@
 """Unit tests for the v2 engine upgrades (shared splits, post-split dump risk,
 halve/drop exposure, dynamic game progress, opponent trade lookahead) and for
-Saboteur keeping its crash rule with the upgrades enabled."""
+Saboteur still taking a forcing crash on an insolvent holder with upgrades on."""
 
 from __future__ import annotations
 
@@ -207,8 +207,9 @@ class TestSaboteurCrashRuleSurvives(unittest.TestCase):
         prof.post_split_dump_weight = 1.5
         prof.downside_exposure_weight = 0.6
         plan = DecisionEngine(prof).choose_turn(st, "bot", events=[])
-        self.assertTrue(plan.diagnostics["saboteur_forced_crash"])
+        self.assertFalse(plan.diagnostics["saboteur_forced_crash"])
         self.assertIn("weak", plan.diagnostics["crashed_opponents"])
+        self.assertTrue(plan.diagnostics["forcing_crash"])
 
     def test_profile_skill_tags_stay_lowercase(self):
         self.assertEqual(load_profile("Aggro").agent_identity["skillTag"], "aggro")
