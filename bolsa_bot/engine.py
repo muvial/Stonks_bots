@@ -58,6 +58,21 @@ class BotConfig:
     saboteur_expected_damage_weight: float = 0.6
     saboteur_elimination_bonus: float = 15000.0
     saboteur_crash_guard_overrides_crash_rule: bool = False
+    # TBB-9: False (default) = legacy hard rule "crash whenever any opponent can be crashed".
+    # True = crashes are judged by the normal Saboteur score; only crashes that force an
+    # opponent to surrender shares (or eliminate them) get saboteur_forcing_crash_bonus.
+    saboteur_crash_value_aware: bool = False
+    saboteur_forcing_crash_bonus: float = 4000.0
+    # TBB-10 strategy upgrades (all default to exact baseline)
+    leader_help_penalty_weight: float = 0.0
+    net_dividend_bonus: bool = False
+    crowded_holding_penalty_weight: float = 0.0
+    exclusivity_bonus_weight: float = 0.0
+    post_trade_rotate_exclusive: bool = False
+    saboteur_leader_damage_weight: float = 0.0
+    saboteur_exp_own_weight: float = 0.25
+    saboteur_upside_weight: float = 0.0
+    endgame_relative_boost: float = 0.0
 
     @classmethod
     def from_file(cls, path: str | Path) -> "BotConfig":
@@ -434,15 +449,28 @@ class DecisionEngine:
 
         if len(unlocked) >= 2 and rem_cap > 0:
             best_u = max(unlocked, key=lambda c: counter.company_deck_bias(c, prices[c]))
-            for other in unlocked:
-                if other == best_u or me.holdings[other] <= 0:
-                    continue
-                cash_after = me.cash + me.holdings[other] * prices[other]
-                max_b = min(rem_cap, cash_after // prices[best_u])
-                if max_b > 0:
-                    candidates.append(
-                        [Trade("sell", other, me.holdings[other]), Trade("buy", best_u, max_b)]
+            rotate_targets = [best_u]
+            if self.config.post_trade_rotate_exclusive:
+                for u in unlocked:
+                    if u in rotate_targets:
+                        continue
+                    opp_sh = sum(
+                        pl.holdings[u]
+                        for pid, pl in mid_state.players.items()
+                        if pid != player_id and not pl.eliminated
                     )
+                    if opp_sh == 0:
+                        rotate_targets.append(u)
+            for tgt_u in rotate_targets:
+                for other in unlocked:
+                    if other == tgt_u or me.holdings[other] <= 0:
+                        continue
+                    cash_after = me.cash + me.holdings[other] * prices[other]
+                    max_b = min(rem_cap, cash_after // prices[tgt_u])
+                    if max_b > 0:
+                        candidates.append(
+                            [Trade("sell", other, me.holdings[other]), Trade("buy", tgt_u, max_b)]
+                        )
 
         unique: List[List[Trade]] = []
         seen: Set[Tuple[Trade, ...]] = set()
@@ -783,6 +811,44 @@ class DecisionEngine:
     def _calc_nw(cash: float, holdings: Dict[str, float], prices: Dict[str, float]) -> float:
         return cash + sum(holdings[c] * prices[c] for c in COMPANIES)
 
+    def _holding_overlap_terms(
+        self,
+        st: GameState,
+        player_id: str,
+    ) -> Tuple[float, float]:
+        cfg = self.config
+        if cfg.crowded_holding_penalty_weight <= 0.0 and cfg.exclusivity_bonus_weight <= 0.0:
+            return 0.0, 0.0
+        # If no turns remain in the game, future crowding doesn't matter
+        if st.phase == "finished" or all(
+            p.eliminated or p.hand_size <= 0 for p in st.players.values()
+        ):
+            return 0.0, 0.0
+        me = st.players[player_id]
+        opps = [
+            (pid, p) for pid, p in st.players.items()
+            if pid != player_id and not p.eliminated
+        ]
+        if not opps:
+            return 0.0, 0.0
+        best_opp_id, best_opp = max(opps, key=lambda kv: kv[1].net_worth(st.prices))
+        crowded_pen = 0.0
+        excl_bonus = 0.0
+        for c in COMPANIES:
+            my_sh = me.holdings[c]
+            if my_sh <= 0:
+                continue
+            val_c = float(my_sh * st.prices[c])
+            opp_sh = sum(p.holdings[c] for _, p in opps)
+            leader_sh = best_opp.holdings[c]
+            other_frac = opp_sh / (my_sh + opp_sh) if (my_sh + opp_sh) > 0 else 0.0
+            leader_frac = leader_sh / (my_sh + leader_sh) if (my_sh + leader_sh) > 0 else 0.0
+            if cfg.crowded_holding_penalty_weight > 0.0 and opp_sh > 0:
+                crowded_pen += val_c * cfg.crowded_holding_penalty_weight * (0.4 * other_frac + 0.6 * leader_frac)
+            if cfg.exclusivity_bonus_weight > 0.0:
+                excl_bonus += val_c * cfg.exclusivity_bonus_weight * (1.0 - other_frac)
+        return crowded_pen, excl_bonus
+
     def _score_outcome(
         self,
         before_state: GameState,
@@ -831,11 +897,24 @@ class DecisionEngine:
         exp_lead = adj_exp_my_nw - exp_best_opp_nw
 
         my_div = sum(d.payouts.get(player_id, 0) for d in outcome.dividends)
-        div_bonus = my_div * cfg.dividend_push_bonus
+        if cfg.net_dividend_bonus and outcome.dividends:
+            best_opp_div = max(
+                (
+                    sum(d.payouts.get(pid, 0) for d in outcome.dividends)
+                    for pid, p in st.players.items()
+                    if pid != player_id and not p.eliminated
+                ),
+                default=0,
+            )
+            div_bonus = (my_div - best_opp_div) * cfg.dividend_push_bonus
+        else:
+            div_bonus = my_div * cfg.dividend_push_bonus
         split_lead_bonus = cfg.split_lead_bonus if outcome.split_put_in_lead else 0.0
 
         leader_damage = max(0.0, before_best_opp_nw - after_best_opp_nw)
         attack_bonus = leader_damage * cfg.leader_attack_weight * cfg.aggression
+        leader_help = max(0.0, after_best_opp_nw - before_best_opp_nw)
+        leader_help_pen = leader_help * cfg.leader_help_penalty_weight
 
         opp_elims = [pid for pid in outcome.eliminated_players if pid != player_id]
         elim_bonus = len(opp_elims) * 8000.0 * cfg.aggression
@@ -861,6 +940,11 @@ class DecisionEngine:
             else 0.0
         )
 
+        crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
+        endgame_rel = 0.0
+        if cfg.endgame_relative_boost > 0.0 and (st.phase == "finished" or me_after.hand_size == 0):
+            endgame_rel = cfg.endgame_relative_boost * (imm_my_nw - after_best_opp_nw)
+
         core_nw = 0.80 * adj_exp_my_nw + 0.20 * imm_my_nw
         total_score = (
             core_nw
@@ -868,9 +952,13 @@ class DecisionEngine:
             + div_bonus
             + split_lead_bonus
             + attack_bonus
+            - leader_help_pen
             + elim_bonus
             + upside_bonus
             + conc_bonus
+            + excl_bonus
+            - crowded_pen
+            + endgame_rel
             - guard_penalty
             - risk_adj["shared_split"]
         )
@@ -944,21 +1032,63 @@ class DecisionEngine:
         risk_adj = self._split_risk_adjustments(before_state, outcome, player_id, counter)
 
         victims = self._crash_victims(outcome, player_id)
+        crash_info: Dict[str, Any] = {}
+        forcing_bonus = 0.0
+        if cfg.saboteur_crash_value_aware:
+            crash_info = self._crash_settlement_info(before_state, outcome, player_id)
+            forcing_bonus = cfg.saboteur_forcing_crash_bonus * len(crash_info["forced_surrender_opponents"])
         guard_penalty = (
             cfg.crash_guard_penalty
             if (cfg.crash_guard_enabled and crash_report.is_unsafe)
             else 0.0
         )
         my_div = sum(d.payouts.get(player_id, 0) for d in outcome.dividends)
+        if cfg.net_dividend_bonus and outcome.dividends:
+            best_opp_div = max(
+                (
+                    sum(d.payouts.get(pid, 0) for d in outcome.dividends)
+                    for pid in opp_before
+                    if not st.players[pid].eliminated
+                ),
+                default=0,
+            )
+            sab_div_bonus = (my_div - best_opp_div) * cfg.dividend_push_bonus
+        else:
+            sab_div_bonus = my_div * cfg.dividend_push_bonus
+
+        before_best_opp_nw = float(max(opp_before.values(), default=0))
+        after_best_opp_nw = float(max(opp_after.values(), default=0))
+        leader_delta = before_best_opp_nw - after_best_opp_nw  # positive = hurt leader, negative = helped leader
+        leader_dmg_term = cfg.saboteur_leader_damage_weight * leader_delta
+
+        crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
+
+        sab_upside = 0.0
+        if cfg.saboteur_upside_weight > 0.0:
+            progress_mult = 0.5 + counter.game_progress
+            for c in COMPANIES:
+                val = me_after.holdings[c] * st.prices[c]
+                if val > 0:
+                    sab_upside += val * counter.company_deck_bias(c, st.prices[c]) * cfg.saboteur_upside_weight * progress_mult
+
+        endgame_rel = 0.0
+        if cfg.endgame_relative_boost > 0.0 and (st.phase == "finished" or me_after.hand_size == 0):
+            endgame_rel = cfg.endgame_relative_boost * (float(my_after) - after_best_opp_nw)
 
         score = (
             cfg.saboteur_own_gain_weight * own_gain
             + cfg.saboteur_damage_weight * damage
+            + leader_dmg_term
             + cfg.saboteur_expected_damage_weight * exp_damage
-            + 0.25 * cfg.saboteur_own_gain_weight * (exp_my - my_after)
+            + cfg.saboteur_exp_own_weight * cfg.saboteur_own_gain_weight * (exp_my - my_after)
             + cfg.saboteur_elimination_bonus * len(opp_elims)
-            + my_div * cfg.dividend_push_bonus
+            + forcing_bonus
+            + sab_div_bonus
             + (cfg.split_lead_bonus if outcome.split_put_in_lead else 0.0)
+            + sab_upside
+            + excl_bonus
+            - crowded_pen
+            + endgame_rel
             - crash_report.expected_crash_loss
             - guard_penalty
             - risk_adj["shared_split"]
@@ -972,6 +1102,11 @@ class DecisionEngine:
             "expected_future_damage": round(exp_damage, 1),
             "expected_nw_after_round": round(exp_my - crash_report.expected_crash_loss, 1),
             "crashed_opponents": victims,
+            "forcing_crash": bool(crash_info.get("forced_surrender_opponents")),
+            "forced_surrender_opponents": crash_info.get("forced_surrender_opponents", []),
+            "crash_paid_by_opponents": crash_info.get("paid_charge", 0),
+            "crash_surrendered_value": crash_info.get("surrendered_value", 0),
+            "forcing_crash_bonus": round(forcing_bonus, 1),
             "eliminated_opponents": opp_elims,
             "my_dividend": my_div,
             "splits": [x.company_id for x in outcome.splits],
@@ -989,6 +1124,35 @@ class DecisionEngine:
         }
         return score, diag
 
+    def _crash_settlement_info(
+        self, before_state: GameState, outcome: TurnOutcome, player_id: str
+    ) -> Dict[str, Any]:
+        """Classify the opponents hit by crashes this turn.
+
+        paid: the opponent had cash >= 200/share, paid the charge and kept the shares; the
+              real loss is that charge (already inside the net-worth damage term).
+        surrendered: the opponent could not pay and gave up every share of that company; the
+              real loss is the forfeited share value (shares x the 100 post-crash price).
+        """
+        st = outcome.state
+        forced: List[str] = []
+        paid_charge = 0
+        surrendered_value = 0
+        for cr in outcome.crashes:
+            if cr.player_id == player_id:
+                continue
+            if cr.outcome == "surrendered":
+                surrendered_value += cr.shares_before * st.prices.get(cr.company_id, 100)
+                if cr.player_id not in forced:
+                    forced.append(cr.player_id)
+            else:
+                paid_charge += cr.charge
+        return {
+            "forced_surrender_opponents": forced,
+            "paid_charge": paid_charge,
+            "surrendered_value": surrendered_value,
+        }
+
     def _select_saboteur(
         self,
         candidates: List[Tuple[TurnPlan, TurnOutcome, float, Dict[str, Any]]],
@@ -997,6 +1161,15 @@ class DecisionEngine:
         """Hard rule: if any legal plan crashes >=1 opponent, pick a crash plan.
         Among crash plans: most opponents eliminated, then most NW destroyed, then own NW."""
         alive = [c for c in candidates if not c[1].state.players[player_id].eliminated] or candidates
+        if self.config.saboteur_crash_value_aware:
+            # No blanket crash override: the normal Saboteur score decides. A crash on an
+            # opponent who can pay is worth exactly its real effect (the 200/share charge,
+            # the price move, our own exposure); forcing crashes already carry their bonus.
+            best = max(alive, key=lambda c: c[2])
+            crash_plans = [c for c in alive if c[3].get("crashed_opponents")]
+            best[3]["saboteur_forced_crash"] = False
+            best[3]["crash_plans_available"] = len(crash_plans)
+            return best
         crash_plans = [c for c in alive if c[3].get("crashed_opponents")]
         if crash_plans:
             pool = crash_plans

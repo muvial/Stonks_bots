@@ -23,14 +23,20 @@
     "harness": "grok-bot",
     "skillTag": "saboteur"
   },
-  "saboteur_own_gain_weight": 1.0,
+  "saboteur_own_gain_weight": 1,
   "saboteur_damage_weight": 1.5,
   "saboteur_expected_damage_weight": 0.6,
-  "saboteur_elimination_bonus": 15000.0,
+  "saboteur_elimination_bonus": 15000,
   "saboteur_crash_guard_overrides_crash_rule": false,
   "dynamic_game_progress": true,
   "opponent_trade_lookahead": true,
-  "shared_split_penalty_weight": 0.0,
-  "post_split_dump_weight": 0.0,
-  "downside_exposure_weight": 0.0
+  "shared_split_penalty_weight": 0,
+  "post_split_dump_weight": 0,
+  "downside_exposure_weight": 0,
+  "saboteur_crash_value_aware": true,
+  "saboteur_forcing_crash_bonus": 4000,
+  "saboteur_exp_own_weight": 0.65,
+  "saboteur_upside_weight": 0.12,
+  "net_dividend_bonus": true,
+  "endgame_relative_boost": 0.8
 }
