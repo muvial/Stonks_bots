@@ -38,5 +38,15 @@
   "saboteur_exp_own_weight": 0.65,
   "saboteur_upside_weight": 0.12,
   "net_dividend_bonus": true,
-  "endgame_relative_boost": 0.8
+  "endgame_relative_boost": 0.8,
+  "any_opp_overlap_weight": 0.18,
+  "any_opp_help_penalty_weight": 0,
+  "exclusivity_bonus_weight": 0.15,
+  "majority_safety_ratio": 1.5,
+  "majority_safety_min_lead": 3,
+  "majority_penalty_scale": 0.35,
+  "hand_synergy_weight": 0.15,
+  "idle_cash_penalty_weight": 0.15,
+  "idle_cash_target_ratio": 0.08,
+  "no_purchase_limit_overlap_scale": 0.5
 }

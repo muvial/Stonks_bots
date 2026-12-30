@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -73,6 +74,16 @@ class BotConfig:
     saboteur_exp_own_weight: float = 0.25
     saboteur_upside_weight: float = 0.0
     endgame_relative_boost: float = 0.0
+    # Anti-overlap (any opponent + conservative majority discount), snowball & idle cash
+    any_opp_overlap_weight: float = 0.0
+    any_opp_help_penalty_weight: float = 0.0
+    majority_safety_ratio: float = 1.5
+    majority_safety_min_lead: int = 3
+    majority_penalty_scale: float = 0.4
+    hand_synergy_weight: float = 0.0
+    idle_cash_penalty_weight: float = 0.0
+    idle_cash_target_ratio: float = 0.08
+    no_purchase_limit_overlap_scale: float = 1.0
 
     @classmethod
     def from_file(cls, path: str | Path) -> "BotConfig":
@@ -87,6 +98,21 @@ class CrashRiskReport:
     max_crash_prob: float
     vulnerable_companies: List[Dict[str, Any]]
     expected_crash_loss: float
+    needed_crash_buffer: float = 0.0
+
+
+def _gate_upgrades(state_arg: str):
+    """Use the pre-upgrade strategy in 4+ player games without a purchase limit."""
+    def decorate(fn):
+        @wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            if not self._legacy_upgrade_disabled:
+                state = args[0] if args else kwargs.get(state_arg)
+                if state is not None and self._use_legacy_strategy(state):
+                    return fn(self._legacy_engine(), *args, **kwargs)
+            return fn(self, *args, **kwargs)
+        return wrapper
+    return decorate
 
 
 class DecisionEngine:
@@ -99,7 +125,31 @@ class DecisionEngine:
 
     def __init__(self, config: Optional[BotConfig] = None) -> None:
         self.config = config or BotConfig()
+        self._legacy_upgrade_disabled = False
 
+    @staticmethod
+    def _use_legacy_strategy(state: GameState) -> bool:
+        # Count all players in the game, including eliminated ones, so the mode
+        # does not change when a player is eliminated.
+        player_count = len(set(state.players) | set(state.turn_order))
+        return player_count >= 4 and not state.options.purchase_limit
+
+    def _legacy_engine(self) -> "DecisionEngine":
+        cfg = replace(
+            self.config,
+            any_opp_overlap_weight=0.0,
+            any_opp_help_penalty_weight=0.0,
+            exclusivity_bonus_weight=0.0,
+            hand_synergy_weight=0.0,
+            idle_cash_penalty_weight=0.0,
+            majority_penalty_scale=1.0,
+            no_purchase_limit_overlap_scale=1.0,
+        )
+        legacy = DecisionEngine(cfg)
+        legacy._legacy_upgrade_disabled = True
+        return legacy
+
+    @_gate_upgrades("state")
     def choose_turn(
         self,
         state: GameState,
@@ -166,13 +216,16 @@ class DecisionEngine:
 
                     evaluated_count += 1
                     if self.config.strategy == "saboteur":
-                        score, diag = self._score_outcome_saboteur(state, outcome, player_id, counter)
+                        score, diag = self._score_outcome_saboteur(
+                            state, outcome, player_id, counter, played_card=card
+                        )
                     else:
                         score, diag = self._score_outcome(
                             before_state=state,
                             outcome=outcome,
                             player_id=player_id,
                             counter=counter,
+                            played_card=card,
                         )
                     candidates.append((full_plan, outcome, score, diag))
 
@@ -213,6 +266,7 @@ class DecisionEngine:
             raise RuntimeError("No legal turn plan found")
         return best_plan
 
+    @_gate_upgrades("post_turn_state")
     def assess_crash_risk(
         self,
         post_turn_state: GameState,
@@ -241,6 +295,7 @@ class DecisionEngine:
         vulnerable: List[Dict[str, Any]] = []
         max_prob = 0.0
         expected_loss = 0.0
+        needed_crash_buffer = 0.0
         is_unsafe = False
 
         for cid in COMPANIES:
@@ -254,6 +309,8 @@ class DecisionEngine:
 
             charge = sh * CRASH_CHARGE_PER_SHARE
             position_val = sh * price
+            if not self._legacy_upgrade_disabled and crash_prob >= eff_tol:
+                needed_crash_buffer += float(charge)
             can_cover = me.cash >= int(charge * self.config.crash_min_cash_buffer_ratio)
 
             if can_cover:
@@ -291,6 +348,7 @@ class DecisionEngine:
             max_crash_prob=max_prob,
             vulnerable_companies=vulnerable,
             expected_crash_loss=expected_loss,
+            needed_crash_buffer=needed_crash_buffer,
         )
 
     def _opponents_until_next_turn(self, state: GameState, player_id: str) -> List[str]:
@@ -396,6 +454,7 @@ class DecisionEngine:
                 unique.append(seq)
         return unique
 
+    @_gate_upgrades("mid_state")
     def _generate_post_trades(
         self,
         mid_state: GameState,
@@ -450,7 +509,7 @@ class DecisionEngine:
         if len(unlocked) >= 2 and rem_cap > 0:
             best_u = max(unlocked, key=lambda c: counter.company_deck_bias(c, prices[c]))
             rotate_targets = [best_u]
-            if self.config.post_trade_rotate_exclusive:
+            if self.config.post_trade_rotate_exclusive or self.config.any_opp_overlap_weight > 0.0:
                 for u in unlocked:
                     if u in rotate_targets:
                         continue
@@ -460,6 +519,15 @@ class DecisionEngine:
                         if pid != player_id and not pl.eliminated
                     )
                     if opp_sh == 0:
+                        rotate_targets.append(u)
+            if self.config.hand_synergy_weight > 0.0 and me.hand:
+                for u in unlocked:
+                    if u in rotate_targets:
+                        continue
+                    if any(
+                        card.company_id == u and card.kind in ("A", "B", "D")
+                        for card in me.hand
+                    ):
                         rotate_targets.append(u)
             for tgt_u in rotate_targets:
                 for other in unlocked:
@@ -811,13 +879,67 @@ class DecisionEngine:
     def _calc_nw(cash: float, holdings: Dict[str, float], prices: Dict[str, float]) -> float:
         return cash + sum(holdings[c] * prices[c] for c in COMPANIES)
 
+    def max_opponent_shares_next_turn(
+        self,
+        state: GameState,
+        player_id: str,
+        company_id: str,
+    ) -> Tuple[int, Dict[str, int]]:
+        """Conservative upper bound on shares of company_id each opponent could hold after their next turn.
+
+        Assumes each opponent with cards left liquidates all other holdings at current prices
+        and spends all cash + proceeds buying company_id, capped by PURCHASE_LIMIT_CAP when
+        options.purchase_limit is True.
+        """
+        price = max(1, state.prices[company_id])
+        cap = PURCHASE_LIMIT_CAP if state.options.purchase_limit else 10**9
+        per_opp: Dict[str, int] = {}
+        for pid, opp in state.players.items():
+            if pid == player_id or opp.eliminated:
+                continue
+            cur = opp.holdings[company_id]
+            if opp.hand_size <= 0:
+                per_opp[pid] = cur
+                continue
+            other_liq = sum(
+                opp.holdings[o] * state.prices[o]
+                for o in COMPANIES
+                if o != company_id and opp.holdings[o] > 0
+            )
+            max_buy = min(cap, (opp.cash + other_liq) // price)
+            per_opp[pid] = cur + max_buy
+        return max(per_opp.values(), default=0), per_opp
+
+    def has_safe_superior_majority(
+        self,
+        state: GameState,
+        player_id: str,
+        company_id: str,
+    ) -> bool:
+        """True iff our holding strictly exceeds every opponent's max next-turn holding by a safety margin."""
+        me = state.players[player_id]
+        my_sh = me.holdings[company_id]
+        if my_sh <= 0:
+            return False
+        worst_opp_max, _ = self.max_opponent_shares_next_turn(state, player_id, company_id)
+        if worst_opp_max <= 0:
+            return True
+        ratio = max(1.0, self.config.majority_safety_ratio)
+        min_lead = max(1, int(self.config.majority_safety_min_lead))
+        return my_sh >= worst_opp_max * ratio and my_sh >= worst_opp_max + min_lead
+
+    @_gate_upgrades("st")
     def _holding_overlap_terms(
         self,
         st: GameState,
         player_id: str,
     ) -> Tuple[float, float]:
         cfg = self.config
-        if cfg.crowded_holding_penalty_weight <= 0.0 and cfg.exclusivity_bonus_weight <= 0.0:
+        if (
+            cfg.crowded_holding_penalty_weight <= 0.0
+            and cfg.exclusivity_bonus_weight <= 0.0
+            and cfg.any_opp_overlap_weight <= 0.0
+        ):
             return 0.0, 0.0
         # If no turns remain in the game, future crowding doesn't matter
         if st.phase == "finished" or all(
@@ -832,6 +954,7 @@ class DecisionEngine:
         if not opps:
             return 0.0, 0.0
         best_opp_id, best_opp = max(opps, key=lambda kv: kv[1].net_worth(st.prices))
+        pl_ov_scale = 1.0 if st.options.purchase_limit else cfg.no_purchase_limit_overlap_scale
         crowded_pen = 0.0
         excl_bonus = 0.0
         for c in COMPANIES:
@@ -843,18 +966,149 @@ class DecisionEngine:
             leader_sh = best_opp.holdings[c]
             other_frac = opp_sh / (my_sh + opp_sh) if (my_sh + opp_sh) > 0 else 0.0
             leader_frac = leader_sh / (my_sh + leader_sh) if (my_sh + leader_sh) > 0 else 0.0
-            if cfg.crowded_holding_penalty_weight > 0.0 and opp_sh > 0:
-                crowded_pen += val_c * cfg.crowded_holding_penalty_weight * (0.4 * other_frac + 0.6 * leader_frac)
+            if opp_sh > 0:
+                safe_maj = (
+                    not self._legacy_upgrade_disabled
+                    and self.has_safe_superior_majority(st, player_id, c)
+                )
+                maj_scale = cfg.majority_penalty_scale if safe_maj else 1.0
+                if cfg.crowded_holding_penalty_weight > 0.0:
+                    crowded_pen += (
+                        val_c
+                        * cfg.crowded_holding_penalty_weight
+                        * (0.4 * other_frac + 0.6 * leader_frac)
+                        * maj_scale
+                    )
+                if cfg.any_opp_overlap_weight > 0.0:
+                    crowded_pen += val_c * cfg.any_opp_overlap_weight * pl_ov_scale * other_frac * maj_scale
             if cfg.exclusivity_bonus_weight > 0.0:
-                excl_bonus += val_c * cfg.exclusivity_bonus_weight * (1.0 - other_frac)
+                excl_bonus += val_c * cfg.exclusivity_bonus_weight * pl_ov_scale * (1.0 - other_frac)
         return crowded_pen, excl_bonus
 
+    @_gate_upgrades("before_state")
+    def _any_opp_help_penalty(
+        self,
+        before_state: GameState,
+        outcome: TurnOutcome,
+        player_id: str,
+    ) -> float:
+        """Penalize immediate net-worth gains handed to ANY opponent on our turn.
+
+        Discounted by majority_penalty_scale when we hold a safe superior majority in every
+        boosted company that the opponent co-holds.
+        """
+        cfg = self.config
+        if cfg.any_opp_help_penalty_weight <= 0.0:
+            return 0.0
+        st = outcome.state
+        split_ids = {sp.company_id for sp in outcome.splits}
+        div_ids = {d.company_id for d in outcome.dividends}
+        boosted = [
+            c for c in COMPANIES
+            if st.prices[c] > before_state.prices[c] or c in split_ids or c in div_ids
+        ]
+        total_pen = 0.0
+        for pid, p_before in before_state.players.items():
+            if pid == player_id or p_before.eliminated:
+                continue
+            p_after = st.players[pid]
+            if p_after.eliminated:
+                continue
+            opp_gain = float(p_after.net_worth(st.prices) - p_before.net_worth(before_state.prices))
+            if opp_gain <= 0.0:
+                continue
+            opp_boosted = [c for c in boosted if p_before.holdings[c] > 0]
+            if opp_boosted and all(
+                self.has_safe_superior_majority(st, player_id, c) for c in opp_boosted
+            ):
+                scale = cfg.majority_penalty_scale
+            else:
+                scale = 1.0
+            total_pen += opp_gain * scale * cfg.any_opp_help_penalty_weight
+        return total_pen
+
+    @_gate_upgrades("st")
+    def _hand_synergy_bonus(self, st: GameState, player_id: str) -> float:
+        """Value post-turn holdings in companies where our remaining hand holds future pump cards,
+        strongly favoring solo (or safe-majority) positions to build multi-turn snowballs."""
+        cfg = self.config
+        if cfg.hand_synergy_weight <= 0.0 or st.phase == "finished":
+            return 0.0
+        pl_mult = 1.0 if st.options.purchase_limit else 0.0
+        if pl_mult <= 0.0:
+            return 0.0
+        me = st.players[player_id]
+        if me.eliminated or not me.hand:
+            return 0.0
+        opps = [
+            p for pid, p in st.players.items()
+            if pid != player_id and not p.eliminated
+        ]
+        bonus = 0.0
+        for c in COMPANIES:
+            my_sh = me.holdings[c]
+            if my_sh <= 0:
+                continue
+            price = st.prices[c]
+            dedicated_gain = 0.0
+            flex_gain = 0.0
+            for card in me.hand:
+                if card.company_id == c:
+                    if card.kind == "A":
+                        dedicated_gain += 1000.0
+                    elif card.kind == "B":
+                        dedicated_gain += float(min(1200, price))
+                    elif card.kind == "D":
+                        dedicated_gain += 600.0
+                else:
+                    if card.kind == "C":
+                        flex_gain += float(min(1200, price)) * 0.25
+                    elif card.kind == "E":
+                        flex_gain += 600.0 * 0.25
+            pump_potential = dedicated_gain + min(600.0, flex_gain)
+            if pump_potential <= 0.0:
+                continue
+            opp_sh = sum(p.holdings[c] for p in opps)
+            if opp_sh == 0:
+                excl_mult = 1.0
+            else:
+                my_frac = my_sh / float(my_sh + opp_sh)
+                if self.has_safe_superior_majority(st, player_id, c):
+                    excl_mult = 0.65 * my_frac
+                else:
+                    excl_mult = 0.25 * my_frac
+            bonus += my_sh * pump_potential * excl_mult * cfg.hand_synergy_weight
+        return bonus
+
+    @_gate_upgrades("st")
+    def _idle_cash_penalty(
+        self,
+        st: GameState,
+        player_id: str,
+        crash_report: CrashRiskReport,
+    ) -> float:
+        """Penalize idle cash above max(needed_crash_buffer, idle_cash_target_ratio * NW) when turns remain."""
+        cfg = self.config
+        if cfg.idle_cash_penalty_weight <= 0.0 or st.phase == "finished" or not st.options.purchase_limit:
+            return 0.0
+        me = st.players[player_id]
+        if me.eliminated or me.hand_size <= 0:
+            return 0.0
+        nw = float(me.net_worth(st.prices))
+        if nw <= 0.0:
+            return 0.0
+        allowed = max(crash_report.needed_crash_buffer, cfg.idle_cash_target_ratio * nw)
+        excess = max(0.0, float(me.cash) - allowed)
+        return excess * cfg.idle_cash_penalty_weight
+
+    @_gate_upgrades("before_state")
     def _score_outcome(
         self,
         before_state: GameState,
         outcome: TurnOutcome,
         player_id: str,
         counter: CardCounter,
+        played_card: Optional[Card] = None,
     ) -> Tuple[float, Dict[str, Any]]:
         cfg = self.config
         st = outcome.state
@@ -941,6 +1195,9 @@ class DecisionEngine:
         )
 
         crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
+        any_opp_help_pen = self._any_opp_help_penalty(before_state, outcome, player_id)
+        hand_synergy = self._hand_synergy_bonus(st, player_id)
+        idle_cash_pen = self._idle_cash_penalty(st, player_id, crash_report)
         endgame_rel = 0.0
         if cfg.endgame_relative_boost > 0.0 and (st.phase == "finished" or me_after.hand_size == 0):
             endgame_rel = cfg.endgame_relative_boost * (imm_my_nw - after_best_opp_nw)
@@ -953,11 +1210,14 @@ class DecisionEngine:
             + split_lead_bonus
             + attack_bonus
             - leader_help_pen
+            - any_opp_help_pen
             + elim_bonus
             + upside_bonus
             + conc_bonus
             + excl_bonus
             - crowded_pen
+            + hand_synergy
+            - idle_cash_pen
             + endgame_rel
             - guard_penalty
             - risk_adj["shared_split"]
@@ -1002,12 +1262,14 @@ class DecisionEngine:
                 seen.append(cr.player_id)
         return seen
 
+    @_gate_upgrades("before_state")
     def _score_outcome_saboteur(
         self,
         before_state: GameState,
         outcome: TurnOutcome,
         player_id: str,
         counter: CardCounter,
+        played_card: Optional[Card] = None,
     ) -> Tuple[float, Dict[str, Any]]:
         cfg = self.config
         st = outcome.state
@@ -1062,6 +1324,9 @@ class DecisionEngine:
         leader_dmg_term = cfg.saboteur_leader_damage_weight * leader_delta
 
         crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
+        any_opp_help_pen = self._any_opp_help_penalty(before_state, outcome, player_id)
+        hand_synergy = self._hand_synergy_bonus(st, player_id)
+        idle_cash_pen = self._idle_cash_penalty(st, player_id, crash_report)
 
         sab_upside = 0.0
         if cfg.saboteur_upside_weight > 0.0:
@@ -1088,6 +1353,9 @@ class DecisionEngine:
             + sab_upside
             + excl_bonus
             - crowded_pen
+            - any_opp_help_pen
+            + hand_synergy
+            - idle_cash_pen
             + endgame_rel
             - crash_report.expected_crash_loss
             - guard_penalty

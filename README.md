@@ -98,6 +98,15 @@ python3 run_bot.py backtest --compare
 
 Edit `profiles/Aggro.json` or `profiles/Saboteur.json`. Useful knobs include `aggression`, `risk_tolerance`, crash-guard thresholds, and Saboteur weights such as `saboteur_damage_weight` and `saboteur_elimination_bonus`. Reload is automatic on the next `decide` or poll cycle.
 
+Anti-overlap scoring (both profiles) uses these extra knobs:
+
+- `any_opp_overlap_weight` penalizes sharing a stock with any other player. `exclusivity_bonus_weight` rewards exclusive holdings.
+- `majority_safety_ratio`, `majority_safety_min_lead`, and `majority_penalty_scale` discount that overlap penalty when our post-turn holding is a conservative majority: it must exceed every opponent's maximum possible holding after their next turn (current shares plus the most they can buy from cash and liquidating other holdings at current prices, capped at 10 shares when `options.purchaseLimit` is true).
+- Aggro also uses `any_opp_help_penalty_weight` to penalize pumping a stock that immediately raises any opponent's net worth.
+- `hand_synergy_weight` (multi-turn snowball) and `idle_cash_penalty_weight` / `idle_cash_target_ratio` apply only when the purchase limit is on.
+- Saboteur sets `no_purchase_limit_overlap_scale` to 0.5 so overlap and exclusivity terms are halved in rooms without a purchase limit.
+- In rooms with 4 or more players (including eliminated players) and no purchase limit, both bots use the previous scoring and ignore these upgrade weights.
+
 List profiles and identities:
 
 ```bash
