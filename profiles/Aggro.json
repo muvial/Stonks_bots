@@ -30,5 +30,14 @@
   "opponent_trade_lookahead": false,
   "leader_help_penalty_weight": 0.6,
   "net_dividend_bonus": true,
-  "endgame_relative_boost": 0.8
+  "endgame_relative_boost": 0.8,
+  "any_opp_overlap_weight": 0.22,
+  "any_opp_help_penalty_weight": 1.2,
+  "exclusivity_bonus_weight": 0.18,
+  "majority_safety_ratio": 1.5,
+  "majority_safety_min_lead": 3,
+  "majority_penalty_scale": 0.35,
+  "hand_synergy_weight": 0.2,
+  "idle_cash_penalty_weight": 0.12,
+  "idle_cash_target_ratio": 0.08
 }
