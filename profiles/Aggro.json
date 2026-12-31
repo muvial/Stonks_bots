@@ -39,5 +39,6 @@
   "majority_penalty_scale": 0.35,
   "hand_synergy_weight": 0.2,
   "idle_cash_penalty_weight": 0.12,
-  "idle_cash_target_ratio": 0.08
+  "idle_cash_target_ratio": 0.08,
+  "flexible_card_hold_weight": 1500
 }
