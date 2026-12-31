@@ -48,5 +48,6 @@
   "hand_synergy_weight": 0.15,
   "idle_cash_penalty_weight": 0.15,
   "idle_cash_target_ratio": 0.08,
-  "no_purchase_limit_overlap_scale": 0.5
+  "no_purchase_limit_overlap_scale": 0.5,
+  "flexible_card_hold_weight": 0
 }

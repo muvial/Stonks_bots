@@ -2,12 +2,13 @@
 
 Deterministic Python bots for [La Bolsa](https://bolsa.robot-agachado.com) (variant `lb-1`). Clone the repo, log in with your own La Bolsa account, assign rooms to a profile, and let the poller play those rooms.
 
-Two strategy profiles ship in `profiles/`:
+Three strategy profiles ship in `profiles/`:
 
-- **Aggro** grows expected net worth, leans into dividends and splits, attacks the leader, and uses a hard crash guard on its own holdings.
+- **Aggro** grows expected net worth, leans into dividends and splits, attacks the leader, and uses a hard crash guard on its own holdings. Cards C and E have a player-chosen boost target, so Aggro holds them for later: each one still in hand adds `flexible_card_hold_weight × remaining cards / 9`, which decays to 0 by the end. Aggro uses 1500; Saboteur stays at 0. Like the other upgrades, this hold bonus is off in rooms with 4+ players and no purchase limit.
 - **Saboteur** grows its own net worth while maximizing damage to every opponent. If any legal plan can crash an opponent this turn, Saboteur takes a crash plan. Among crash plans it prefers more eliminations, then more opponent net worth destroyed, then its own net worth.
+- **SaboteurP** is a Saboteur variant that tries to stop a configured player from finishing first. Set `target_display_names` in `profiles/SaboteurP.json` to the display names to match (case-insensitive). The shipped list is empty on purpose; with no target it plays exactly like Saboteur. If no matching player is active, it plays as normal Saboteur. Targeting is opt-in via the profile and is active in every mode by default, including rooms that are otherwise gated; `target_respect_gate: true` switches it off in games with 4+ players and no purchase limit. If the target falls far behind, it gradually returns to normal Saboteur behaviour.
 
-Both profiles use the same crash-settlement order, card counting, and split-into-lead chat line.
+All profiles use the same crash-settlement order, card counting, and split-into-lead chat line.
 
 ## Requirements
 
@@ -54,6 +55,7 @@ Use the room id from La Bolsa:
 ```bash
 python3 run_bot.py assign <roomId> Aggro
 python3 run_bot.py assign <roomId> Saboteur
+python3 run_bot.py assign <roomId> SaboteurP
 python3 run_bot.py rooms
 ```
 
@@ -96,7 +98,9 @@ python3 run_bot.py backtest --compare
 
 ## Tweaking profiles
 
-Edit `profiles/Aggro.json` or `profiles/Saboteur.json`. Useful knobs include `aggression`, `risk_tolerance`, crash-guard thresholds, and Saboteur weights such as `saboteur_damage_weight` and `saboteur_elimination_bonus`. Reload is automatic on the next `decide` or poll cycle.
+Edit `profiles/Aggro.json`, `profiles/Saboteur.json`, or `profiles/SaboteurP.json`. Useful knobs include `aggression`, `risk_tolerance`, crash-guard thresholds, and Saboteur weights such as `saboteur_damage_weight` and `saboteur_elimination_bonus`. Reload is automatic on the next `decide` or poll cycle.
+
+SaboteurP targeting is opt-in: put display names in `target_display_names`. Leave the list empty to play as normal Saboteur.
 
 Anti-overlap scoring (both profiles) uses these extra knobs:
 

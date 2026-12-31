@@ -84,6 +84,36 @@ class BotConfig:
     idle_cash_penalty_weight: float = 0.0
     idle_cash_target_ratio: float = 0.08
     no_purchase_limit_overlap_scale: float = 1.0
+    # Option value of keeping flexible cards for later. 0 = off.
+    # Aggro treats C/E as flexible boosts; Saboteur treats B/D as flexible dumps.
+    flexible_card_hold_weight: float = 0.0
+    # SaboteurP: target-focused variant. Empty list = plain Saboteur behaviour.
+    # Names are matched case-insensitively (after trimming) against players' displayName.
+    target_display_names: List[str] = field(default_factory=list)
+    # Weight of the change in (target NW - best non-target NW) this turn (negative change = good).
+    target_margin_weight: float = 2.0
+    # Multiplier on the normal Saboteur score while targeting is active (keeps own-NW weight).
+    target_base_score_weight: float = 0.5
+    # Penalty per unit of net-worth gain the target receives on our turn.
+    target_help_penalty_weight: float = 1.0
+    # Penalty on our end-of-turn position value in stocks the target also holds (co-holding).
+    target_cohold_penalty_weight: float = 0.3
+    # Extra bonus when the target is eliminated on our turn.
+    target_elimination_bonus: float = 15000.0
+    # If the target trails the best non-target player by this much or more, targeting fades out
+    # linearly; at target_fade_nw behind, plain Saboteur behaviour is used. 0 disables fading.
+    target_fade_nw: float = 30000.0
+    # If True, targeting is switched off in 4+ player games without a purchase limit (the gate).
+    target_respect_gate: bool = False
+    # Fading back to plain Saboteur only starts once this fraction of dealt cards is played.
+    target_fade_min_progress: float = 0.0
+    # Relative fading: if the target is clearly out of contention, blend back toward normal Saboteur.
+    # Full targeting while target NW >= target_fade_start_ratio x best non-target NW;
+    # normal Saboteur at or below target_fade_end_ratio. 0 disables relative fading.
+    target_fade_start_ratio: float = 0.0
+    target_fade_end_ratio: float = 0.2
+    # Extra weight on our own immediate net-worth change while targeting.
+    target_own_gain_weight: float = 0.0
 
     @classmethod
     def from_file(cls, path: str | Path) -> "BotConfig":
@@ -141,6 +171,7 @@ class DecisionEngine:
             any_opp_help_penalty_weight=0.0,
             exclusivity_bonus_weight=0.0,
             hand_synergy_weight=0.0,
+            flexible_card_hold_weight=0.0,
             idle_cash_penalty_weight=0.0,
             majority_penalty_scale=1.0,
             no_purchase_limit_overlap_scale=1.0,
@@ -1027,6 +1058,29 @@ class DecisionEngine:
             total_pen += opp_gain * scale * cfg.any_opp_help_penalty_weight
         return total_pen
 
+    def _flexible_card_kinds(self) -> Tuple[str, ...]:
+        if self.config.strategy == "saboteur":
+            # B halves a chosen other company; D drops a chosen other company by 300.
+            return ("B", "D")
+        # C doubles a chosen other company; E boosts a chosen other company by 600.
+        return ("C", "E")
+
+    def _flexible_hold_bonus(self, st: GameState, player_id: str) -> float:
+        """Bonus for flexible cards still in hand, decaying as our remaining cards run out."""
+        cfg = self.config
+        if cfg.flexible_card_hold_weight <= 0.0 or st.phase == "finished":
+            return 0.0
+        me = st.players[player_id]
+        if me.eliminated or me.hand_size <= 0 or not me.hand:
+            return 0.0
+        kinds = self._flexible_card_kinds()
+        held = sum(1 for c in me.hand if c.kind in kinds)
+        if held <= 0:
+            return 0.0
+        # hand_size is cards left AFTER this turn's play. Last card => 0, so no hold value.
+        earliness = min(1.0, me.hand_size / 9.0)
+        return cfg.flexible_card_hold_weight * held * earliness
+
     @_gate_upgrades("st")
     def _hand_synergy_bonus(self, st: GameState, player_id: str) -> float:
         """Value post-turn holdings in companies where our remaining hand holds future pump cards,
@@ -1197,6 +1251,7 @@ class DecisionEngine:
         crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
         any_opp_help_pen = self._any_opp_help_penalty(before_state, outcome, player_id)
         hand_synergy = self._hand_synergy_bonus(st, player_id)
+        flexible_hold = self._flexible_hold_bonus(st, player_id)
         idle_cash_pen = self._idle_cash_penalty(st, player_id, crash_report)
         endgame_rel = 0.0
         if cfg.endgame_relative_boost > 0.0 and (st.phase == "finished" or me_after.hand_size == 0):
@@ -1217,6 +1272,7 @@ class DecisionEngine:
             + excl_bonus
             - crowded_pen
             + hand_synergy
+            + flexible_hold
             - idle_cash_pen
             + endgame_rel
             - guard_penalty
@@ -1270,6 +1326,7 @@ class DecisionEngine:
         player_id: str,
         counter: CardCounter,
         played_card: Optional[Card] = None,
+        _skip_target: bool = False,
     ) -> Tuple[float, Dict[str, Any]]:
         cfg = self.config
         st = outcome.state
@@ -1280,6 +1337,12 @@ class DecisionEngine:
         my_before = before_state.players[player_id].net_worth(before_state.prices)
         my_after = me_after.net_worth(st.prices)
         own_gain = float(my_after - my_before)
+
+        target_id = None if _skip_target else self._target_player_id(before_state, player_id)
+        if target_id is not None:
+            return self._score_outcome_saboteur_target(
+                before_state, outcome, player_id, counter, played_card, target_id
+            )
 
         opp_before = self._opponent_nw(before_state, player_id)
         opp_after = {
@@ -1326,6 +1389,7 @@ class DecisionEngine:
         crowded_pen, excl_bonus = self._holding_overlap_terms(st, player_id)
         any_opp_help_pen = self._any_opp_help_penalty(before_state, outcome, player_id)
         hand_synergy = self._hand_synergy_bonus(st, player_id)
+        flexible_hold = self._flexible_hold_bonus(st, player_id)
         idle_cash_pen = self._idle_cash_penalty(st, player_id, crash_report)
 
         sab_upside = 0.0
@@ -1355,6 +1419,7 @@ class DecisionEngine:
             - crowded_pen
             - any_opp_help_pen
             + hand_synergy
+            + flexible_hold
             - idle_cash_pen
             + endgame_rel
             - crash_report.expected_crash_loss
@@ -1390,6 +1455,133 @@ class DecisionEngine:
             "end_holdings": dict(me_after.holdings),
             "end_prices": dict(st.prices),
         }
+        return score, diag
+
+    # ------------------------------------------------------------------
+    # SaboteurP: stop one configured target from finishing first
+    # ------------------------------------------------------------------
+    def _target_player_id(self, state: GameState, player_id: str) -> Optional[str]:
+        """Return the id of the configured target if it is in the room and still active."""
+        names = {
+            str(n).strip().casefold()
+            for n in (self.config.target_display_names or [])
+            if str(n).strip()
+        }
+        if not names:
+            return None
+        if (
+            self.config.target_respect_gate
+            and self._use_legacy_strategy(state)
+        ):
+            return None
+        for pid in state.turn_order or list(state.players):
+            p = state.players.get(pid)
+            if p is None or pid == player_id or p.eliminated:
+                continue
+            if str(p.display_name or "").strip().casefold() in names:
+                return pid
+        return None
+
+    @staticmethod
+    def _target_margin(st: GameState, target_id: str) -> float:
+        """Target net worth minus the best net worth among all other non-eliminated players."""
+        t = st.players[target_id]
+        t_nw = 0.0 if t.eliminated else float(t.net_worth(st.prices))
+        others = [
+            float(p.net_worth(st.prices))
+            for pid, p in st.players.items()
+            if pid != target_id and not p.eliminated
+        ]
+        return t_nw - max(others, default=0.0)
+
+    def _target_strength(self, margin_before: float, progress: float = 1.0) -> float:
+        if progress < float(self.config.target_fade_min_progress):
+            return 1.0
+        fade = float(self.config.target_fade_nw)
+        if fade <= 0.0 or margin_before >= 0.0:
+            return 1.0
+        return max(0.0, 1.0 + margin_before / fade)
+
+    def _score_outcome_saboteur_target(
+        self,
+        before_state: GameState,
+        outcome: TurnOutcome,
+        player_id: str,
+        counter: CardCounter,
+        played_card: Optional[Card],
+        target_id: str,
+    ) -> Tuple[float, Dict[str, Any]]:
+        cfg = self.config
+        st = outcome.state
+        base, diag = self._score_outcome_saboteur(
+            before_state, outcome, player_id, counter, played_card=played_card, _skip_target=True,
+        )
+        margin_before = self._target_margin(before_state, target_id)
+        strength = self._target_strength(margin_before, float(counter.game_progress))
+        if cfg.target_fade_start_ratio > 0.0:
+            target_nw = float(before_state.players[target_id].net_worth(before_state.prices))
+            best_other = target_nw - margin_before
+            if best_other > 0.0:
+                ratio = target_nw / best_other
+                start = float(cfg.target_fade_start_ratio)
+                end = min(float(cfg.target_fade_end_ratio), start)
+                if ratio <= end:
+                    relative = 0.0
+                elif ratio >= start:
+                    relative = 1.0
+                else:
+                    relative = (ratio - end) / (start - end)
+                strength = min(strength, relative)
+        if strength <= 0.0:
+            diag.update({"target_player": target_id, "target_strength": 0.0})
+            return base, diag
+
+        margin_after = self._target_margin(st, target_id)
+        margin_delta = margin_after - margin_before  # negative = target lost ground
+
+        t_before = before_state.players[target_id]
+        t_after = st.players[target_id]
+        target_gain = 0.0
+        if not t_after.eliminated:
+            target_gain = max(
+                0.0,
+                float(t_after.net_worth(st.prices) - t_before.net_worth(before_state.prices)),
+            )
+        target_eliminated = t_after.eliminated and not t_before.eliminated
+
+        cohold = 0.0
+        me_after = st.players[player_id]
+        if not t_after.eliminated and st.phase != "finished":
+            for c in COMPANIES:
+                if t_after.holdings[c] > 0 and me_after.holdings[c] > 0:
+                    cohold += float(me_after.holdings[c] * st.prices[c])
+
+        target_term = (
+            -cfg.target_margin_weight * margin_delta
+            - cfg.target_help_penalty_weight * target_gain
+            - cfg.target_cohold_penalty_weight * cohold
+            + (cfg.target_elimination_bonus if target_eliminated else 0.0)
+        )
+        base_w = 1.0 - strength * (1.0 - cfg.target_base_score_weight)
+        if cfg.target_own_gain_weight:
+            before_me = float(before_state.players[player_id].net_worth(before_state.prices))
+            target_term += cfg.target_own_gain_weight * (
+                float(me_after.net_worth(st.prices)) - before_me
+            )
+        score = base_w * base + strength * target_term
+        # Preserve the full crash guard regardless of the reduced base-score weight.
+        if cfg.crash_guard_enabled and diag.get("crash_guard_unsafe"):
+            score -= (1.0 - base_w) * cfg.crash_guard_penalty
+        diag.update({
+            "target_player": target_id,
+            "target_strength": round(strength, 3),
+            "target_margin_before": round(margin_before, 1),
+            "target_margin_after": round(margin_after, 1),
+            "target_gain_on_our_turn": round(target_gain, 1),
+            "target_cohold_value": round(cohold, 1),
+            "target_eliminated_now": target_eliminated,
+            "base_saboteur_score": round(base, 1),
+        })
         return score, diag
 
     def _crash_settlement_info(
