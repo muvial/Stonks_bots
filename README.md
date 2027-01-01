@@ -2,11 +2,12 @@
 
 Deterministic Python bots for [La Bolsa](https://bolsa.robot-agachado.com) (variant `lb-1`). Clone the repo, log in with your own La Bolsa account, assign rooms to a profile, and let the poller play those rooms.
 
-Three strategy profiles ship in `profiles/`:
+Four strategy profiles ship in `profiles/`:
 
 - **Aggro** grows expected net worth, leans into dividends and splits, attacks the leader, and uses a hard crash guard on its own holdings. Cards C and E have a player-chosen boost target, so Aggro holds them for later: each one still in hand adds `flexible_card_hold_weight × remaining cards / 9`, which decays to 0 by the end. Aggro uses 1500; Saboteur stays at 0. Like the other upgrades, this hold bonus is off in rooms with 4+ players and no purchase limit.
 - **Saboteur** grows its own net worth while maximizing damage to every opponent. If any legal plan can crash an opponent this turn, Saboteur takes a crash plan. Among crash plans it prefers more eliminations, then more opponent net worth destroyed, then its own net worth.
 - **SaboteurP** is a Saboteur variant that tries to stop a configured player from finishing first. Set `target_display_names` in `profiles/SaboteurP.json` to the display names to match (case-insensitive). The shipped list is empty on purpose; with no target it plays exactly like Saboteur. If no matching player is active, it plays as normal Saboteur. Targeting is opt-in via the profile and is active in every mode by default, including rooms that are otherwise gated; `target_respect_gate: true` switches it off in games with 4+ players and no purchase limit. If the target falls far behind, it gradually returns to normal Saboteur behaviour.
+- **Planner3** is a lookahead planner for rooms with exactly 3 players (see below).
 
 All profiles use the same crash-settlement order, card counting, and split-into-lead chat line.
 
@@ -56,6 +57,7 @@ Use the room id from La Bolsa:
 python3 run_bot.py assign <roomId> Aggro
 python3 run_bot.py assign <roomId> Saboteur
 python3 run_bot.py assign <roomId> SaboteurP
+python3 run_bot.py assign <roomId> Planner3
 python3 run_bot.py rooms
 ```
 
@@ -116,6 +118,18 @@ List profiles and identities:
 ```bash
 python3 run_bot.py profiles
 ```
+
+## Planner3
+
+Planner3 is a 3-player lookahead planner. It samples possible opponent hands from the public card history and simulates candidate moves two rounds ahead, extending the lookahead near the end of the game, to estimate which move is most likely to finish first. In rooms with any other number of players, it plays like Aggro. Existing profiles are unchanged.
+
+Assign it to a room with:
+
+```bash
+python3 run_bot.py assign <roomId> Planner3
+```
+
+A turn typically takes about 1–2.5 seconds, with a 10-second cap, set by `planner3_time_budget_s` in `profiles/Planner3.json`. If the time budget runs out, it returns the best move found in completed simulations, or its top initial candidate if none completed.
 
 ## Other commands
 
