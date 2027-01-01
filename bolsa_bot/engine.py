@@ -114,6 +114,14 @@ class BotConfig:
     target_fade_end_ratio: float = 0.2
     # Extra weight on our own immediate net-worth change while targeting.
     target_own_gain_weight: float = 0.0
+    # 3-player belief-based multi-turn planner (Planner3). Falls back to Aggro outside 3p.
+    planner3_worlds: int = 32
+    planner3_horizon_rounds: int = 2
+    planner3_top_k: int = 12
+    planner3_include_saboteur_k: int = 2
+    planner3_move_gen: str = "aggro"  # "aggro" | "saboteur"
+    planner3_time_budget_s: float = 10.0
+    planner3_seed: int = 42
 
     @classmethod
     def from_file(cls, path: str | Path) -> "BotConfig":
@@ -195,6 +203,30 @@ class DecisionEngine:
         counter = card_counter or CardCounter.from_events(events or [], player.hand)
         if self.config.dynamic_game_progress and not counter.total_dealt:
             counter.set_match_players(len(state.turn_order))
+
+        if self.config.strategy == "planner3":
+            if len(state.turn_order) == 3 and len(set(state.players) | set(state.turn_order)) == 3:
+                from .planner3 import Planner3Engine
+
+                return Planner3Engine(self, self.config).choose_turn(
+                    state=state,
+                    player_id=player_id,
+                    events=events,
+                    card_counter=counter,
+                )
+            # Non-3p fallback: behave exactly like the current Aggro profile.
+            if not hasattr(self, "_planner3_fallback_engine"):
+                from .profiles import load_profile
+
+                agg_cfg = load_profile("Aggro")
+                agg_cfg.profile = self.config.profile
+                self._planner3_fallback_engine = DecisionEngine(agg_cfg)
+            return self._planner3_fallback_engine.choose_turn(
+                state=state,
+                player_id=player_id,
+                events=events,
+                card_counter=counter,
+            )
 
         # Deduplicate cards by face (e.g. slot-c:D:3 and slot-c:D:4 are identical)
         unique_cards: List[Card] = []

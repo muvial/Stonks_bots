@@ -30,12 +30,16 @@ class CardCounter:
         played_card_ids: Iterable[str] = (),
         viewer_hand: Iterable[Card] = (),
         total_dealt: Optional[int] = None,
+        played_by_player: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         # Cards actually dealt in this match (players x hand size). None => legacy 60.
         self.total_dealt: Optional[int] = total_dealt
         self.full_deck: List[Card] = build_full_deck()
         self.played_ids: Set[str] = set(played_card_ids)
         self.viewer_hand_ids: Set[str] = {c.id for c in viewer_hand}
+        self.played_by_player: Dict[str, List[str]] = {
+            str(pid): list(cids) for pid, cids in (played_by_player or {}).items()
+        }
 
         # Unknown pool = cards not played and not in viewer hand.
         self.unknown_cards: List[Card] = [
@@ -56,6 +60,7 @@ class CardCounter:
         total_dealt: Optional[int] = None,
     ) -> "CardCounter":
         played: List[str] = []
+        by_player: Dict[str, List[str]] = {}
         for ev in events:
             if up_to_seq is not None and ev.get("seq", 0) > up_to_seq:
                 continue
@@ -63,7 +68,15 @@ class CardCounter:
                 cid = (ev.get("payload") or {}).get("cardId")
                 if cid:
                     played.append(cid)
-        return cls(played_card_ids=played, viewer_hand=viewer_hand, total_dealt=total_dealt)
+                    actor = ev.get("actorPlayerId") or (ev.get("payload") or {}).get("playerId")
+                    if actor:
+                        by_player.setdefault(str(actor), []).append(cid)
+        return cls(
+            played_card_ids=played,
+            viewer_hand=viewer_hand,
+            total_dealt=total_dealt,
+            played_by_player=by_player,
+        )
 
     @property
     def unknown_pool_size(self) -> int:
